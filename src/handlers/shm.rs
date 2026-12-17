@@ -1,5 +1,6 @@
-use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::buffer::BufferHandler;
+use smithay::wayland::shm::{ShmHandler, ShmState};
+
 use crate::state::CompositorState;
 
 impl ShmHandler for CompositorState {
@@ -9,8 +10,10 @@ impl ShmHandler for CompositorState {
 }
 
 impl BufferHandler for CompositorState {
-    fn buffer_destroyed(&mut self, _buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer) {
-        // We don't need to track specific buffer destruction yet
+    fn buffer_destroyed(
+        &mut self,
+        _buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
+    ) {
     }
 }
 

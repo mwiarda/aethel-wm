@@ -1,5 +1,8 @@
-use smithay::wayland::selection::data_device::{DataDeviceHandler, DataDeviceState, ClientDndGrabHandler, ServerDndGrabHandler};
+use smithay::wayland::selection::data_device::{
+    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+};
 use smithay::wayland::selection::SelectionHandler;
+
 use crate::state::CompositorState;
 
 impl DataDeviceHandler for CompositorState {
@@ -8,10 +11,10 @@ impl DataDeviceHandler for CompositorState {
     }
 }
 
-// These are required by DataDeviceHandler in Smithay 0.7
 impl SelectionHandler for CompositorState {
     type SelectionUserData = ();
 }
+
 impl ClientDndGrabHandler for CompositorState {}
 impl ServerDndGrabHandler for CompositorState {}
 

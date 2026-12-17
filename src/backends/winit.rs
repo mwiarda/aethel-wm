@@ -1,178 +1,235 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use calloop::generic::Generic;
-use calloop::{EventLoop, Interest, Mode, PostAction};
-use smithay::backend::allocator::Fourcc;
-use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
-use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
-use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
-use smithay::backend::renderer::{Bind, Color32F, Frame, Offscreen, Renderer};
+use calloop::{EventLoop, Interest, Mode as CalloopMode, PostAction};
+use smithay::backend::input::{
+    AbsolutePositionEvent, Axis, ButtonState, InputBackend, InputEvent,
+    KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+};
+use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::Color32F;
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
+use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::wayland_server::Display;
-use smithay::utils::{Rectangle, Size, Transform};
-use smithay::wayland::dmabuf;
+use smithay::utils::{Logical, Physical, Rectangle, Size, Transform};
 use smithay::wayland::socket::ListeningSocketSource;
-use smithay::backend::renderer::ExportMem;
-use crate::state::{ClientState, CompositorState, StreamController};
-use smithay::backend::allocator::gbm::GbmBufferFlags;
-use std::os::unix::io::AsRawFd;
+
+use crate::core::Viewport;
+use crate::input::{PointerButton, SeatInputEvent};
+use crate::render::{
+    build_cursor_overlays, default_arrow_buffer, render_scene, OutputGeometry,
+};
+use crate::state::{ClientState, CompositorState, OutputId, SeatId};
+
+pub struct WinitOutput {
+    backend: WinitGraphicsBackend<GlesRenderer>,
+    output: Output,
+    geometry: OutputGeometry,
+    tracker: OutputDamageTracker,
+    seat_id: SeatId,
+    last_scene_rev: u64,
+    last_seat_rev: u64,
+    dirty: bool,
+    arrow: MemoryRenderBuffer,
+}
+
+#[derive(Debug, Default)]
+struct WinitControl {
+    close_requested: bool,
+    pending_size: Option<(i32, i32)>,
+    redraw_requested: bool,
+    logical_size: Size<i32, Logical>,
+}
+
 pub fn run(
     event_loop: &mut EventLoop<CompositorState>,
     state: &mut CompositorState,
     display: Display<CompositorState>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    tracing::info!("--- WINIT BOOT SEQUENCE START ---");
-
-    let (mut backend, winit_event_loop) = winit::init::<GlesRenderer>()?;
-
-    // --- Backend & Window Configuration ---
+    let (backend, winit_event_loop) = winit::init::<GlesRenderer>()?;
     backend.window().set_transparent(false);
     backend.window().set_decorations(true);
-    
-    let size = backend.window_size();
-    let mode = smithay::output::Mode { size, refresh: 60_000 };
-    let (width, height) = (size.w, size.h);
+    backend.window().set_cursor_visible(false);
 
-    // --- WebRTC Frame Consumer ---
-let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<Dmabuf>(10);
-    tokio::spawn(async move {
-        tracing::info!("WebRTC Frame Consumer started");
-        while let Some(frame) = frame_rx.recv().await {
-            drop(frame); // H.264 encoder hook
-        }
-    });
+    let initial_size = backend.window_size();
+    let w = initial_size.w.max(1);
+    let h = initial_size.h.max(1);
+    let mode = Mode {
+        size: Size::from((w, h)),
+        refresh: 60_000,
+    };
 
-    state.stream_controller = Some(StreamController {
-        frame_tx,
-        size: (width, height),
-        previous_texture: None,
-        damage_tracker: smithay::backend::renderer::damage::OutputDamageTracker::new(
-            (width, height),
-            1.0,
-            Transform::Flipped180,
-        ),
-    });
-
-    // --- 1. THE WAYLAND OUTPUT ---
-    let wayland_output = smithay::output::Output::new(
-        "wayland".into(),
-        smithay::output::PhysicalProperties {
-            size: (1280, 720).into(),
-            subpixel: smithay::output::Subpixel::Unknown,
+    let output = Output::new(
+        "winit".to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
             make: "Smithay".into(),
-            model: "Virtual".into(),
+            model: "SpatialDesktop".into(),
         },
     );
-    wayland_output.add_mode(mode);
-    wayland_output.change_current_state(
+    let _global = output.create_global::<CompositorState>(&state.display_handle);
+    output.change_current_state(
         Some(mode),
-        Some(Transform::Normal),
-        Some(smithay::output::Scale::Integer(1)),
+        Some(Transform::Flipped180),
+        None,
         Some((0, 0).into()),
     );
-    state.space.inner_mut().map_output(&wayland_output, (0, 0));
-    state.wayland_output = Some(wayland_output);
+    output.set_preferred(mode);
 
-    let _global = state.wayland_output.as_ref().unwrap()
-        .create_global::<CompositorState>(&state.display_handle);
+    let geometry = OutputGeometry::new((w, h), 1.0, Transform::Flipped180)
+        .ok_or("invalid initial winit output geometry")?;
+    let viewport = geometry.viewport();
+    let output_id = OutputId(1);
+    let seat_id = state
+        .create_local_seat(output_id, viewport)
+        .map_err(std::io::Error::other)?;
+    let tracker = OutputDamageTracker::from_output(&output);
 
-    // --- 2. THE CAMERA OUTPUT (Offscreen) ---
-    let camera_output = smithay::output::Output::new(
-        "camera".into(),
-        smithay::output::PhysicalProperties {
-            size: (1280, 720).into(),
-            subpixel: smithay::output::Subpixel::Unknown,
-            make: "Smithay".into(),
-            model: "Viewport".into(),
-        },
-    );
-    let transform = Transform::Flipped180;
-    camera_output.add_mode(mode);
-    camera_output.change_current_state(Some(mode), Some(transform), None, Some((0, 0).into()));
-    state.space.inner_mut().map_output(&camera_output, (0, 0));
+    let mut winit_output = WinitOutput {
+        backend,
+        output,
+        geometry,
+        tracker,
+        seat_id,
+        last_scene_rev: u64::MAX,
+        last_seat_rev: u64::MAX,
+        dirty: true,
+        arrow: default_arrow_buffer(),
+    };
+    winit_output.backend.window().set_visible(true);
+    winit_output.backend.window().request_redraw();
 
-    state.damage_tracker = smithay::backend::renderer::damage::OutputDamageTracker::new(
-        size,
-        1.0,
-        transform,
-    );
-
-    // --- SOCKET SETUP ---
-    let listening_socket = ListeningSocketSource::new_auto()
-        .expect("Failed to create listening socket");
+    let listening_socket = ListeningSocketSource::new_auto()?;
     let socket_name = listening_socket.socket_name().to_string_lossy().into_owned();
-
-    println!("--- NESTED COMPOSITOR READY ---");
-    println!("WAYLAND_DISPLAY={}", socket_name);
+    println!("WAYLAND_DISPLAY={socket_name}");
+    tracing::info!(socket = %socket_name, "Wayland listening socket ready");
 
     let mut socket_handle = state.display_handle.clone();
     event_loop.handle().insert_source(listening_socket, move |client_stream, _, _| {
         if let Err(err) = socket_handle.insert_client(client_stream, Arc::new(ClientState::default())) {
-            tracing::error!(?err, "Failed to insert Wayland client");
+            tracing::error!(?err, "failed to insert Wayland client");
         }
     })?;
 
-    let display_source = Generic::new(display, Interest::READ, Mode::Level);
+    let display_source = Generic::new(display, Interest::READ, CalloopMode::Level);
     event_loop.handle().insert_source(display_source, |_, display_ref, state| {
         unsafe {
             match display_ref.get_mut().dispatch_clients(state) {
                 Ok(_) => Ok(PostAction::Continue),
-                Err(e) => {
-                    tracing::error!("Wayland dispatch error: {:?}", e);
-                    Err(e)
+                Err(err) => {
+                    tracing::error!(?err, "Wayland dispatch error");
+                    Err(err)
                 }
             }
         }
     })?;
 
-    // --- WINIT EVENT SOURCE ---
-    event_loop.handle().insert_source(winit_event_loop, |event, _, state| {
+    #[cfg(feature = "streaming")]
+    let mut stream_host = {
+        let (lan, port, host_ip) = streaming_cli_options();
+        match crate::backends::stream_output::StreamHost::start(lan, port, host_ip) {
+            Ok(host) => Some(host),
+            Err(err) => {
+                tracing::error!(%err, "failed to start streaming service; continuing local-only");
+                None
+            }
+        }
+    };
+    #[cfg(feature = "streaming")]
+    let stream_arrow = default_arrow_buffer();
+
+    let control = Rc::new(RefCell::new(WinitControl {
+        logical_size: Size::from((w, h)),
+        ..WinitControl::default()
+    }));
+    let control_for_winit = Rc::clone(&control);
+    event_loop.handle().insert_source(winit_event_loop, move |event, _, state| {
         match event {
-            WinitEvent::CloseRequested => state.running = false,
-            WinitEvent::Input(event) => {
-                if let Some(seat) = state.multi_seat.active_seats.get("seat0").cloned() {
-                    crate::handlers::seat::process_winit_input(state, &seat, event);
-                } else {
-                    tracing::error!("CRITICAL: Received input, but 'seat0' is missing!");
-                }
+            WinitEvent::CloseRequested => {
+                control_for_winit.borrow_mut().close_requested = true;
             }
             WinitEvent::Resized { size, .. } => {
-                if size.w > 0 && size.h > 0 {
-                    state.is_configured = true;
-                    state.needs_render = true;
-                    if let Some(output) = state.wayland_output.as_ref() {
-                        output.change_current_state(Some(smithay::output::Mode { size, refresh: 60_000 }), None, None, None);
-                    }
-                } else {
-                    state.is_configured = false;
-                }
+                let mut ctrl = control_for_winit.borrow_mut();
+                ctrl.pending_size = Some((size.w.max(1), size.h.max(1)));
+                ctrl.logical_size = Size::from((size.w.max(1), size.h.max(1)));
+                ctrl.redraw_requested = true;
             }
-            WinitEvent::Redraw => state.needs_render = true,
+            WinitEvent::Redraw => {
+                control_for_winit.borrow_mut().redraw_requested = true;
+            }
+            WinitEvent::Input(event) => {
+                let logical_size = control_for_winit.borrow().logical_size;
+                let seat_id = local_seat_id(state);
+                process_winit_event(state, seat_id, event, logical_size);
+            }
             _ => {}
         }
     })?;
 
-    // Start-up sequence
-    state.is_configured = true;
-    state.needs_render = true;
-    backend.window().set_visible(true);
-    backend.window().request_redraw();
-
-    tracing::info!("Step 5: Entering Main Loop");
+    state.running = true;
     while state.running {
-        if let Err(e) = event_loop.dispatch(Duration::from_millis(16), state) {
-            tracing::error!("Dispatch error: {:?}", e);
+        if let Err(err) = event_loop.dispatch(Duration::from_millis(16), state) {
+            tracing::error!(?err, "calloop dispatch error");
         }
 
-        if state.needs_render && state.is_configured {
-            state.needs_render = false;
-            let current_size = backend.window_size();
-            tracing::warn!("DEBUG: Attempting render at {}x{}", current_size.w, current_size.h);
-            if let Err(err) = render_space(&mut backend, state) {
-                tracing::warn!(?err, "Render loop failed. Waiting for Wayland remap...");
+        let (close, pending_size, redraw) = {
+            let mut ctrl = control.borrow_mut();
+            (
+                ctrl.close_requested,
+                ctrl.pending_size.take(),
+                std::mem::take(&mut ctrl.redraw_requested),
+            )
+        };
+        if close {
+            state.running = false;
+        }
+        if let Some((new_w, new_h)) = pending_size {
+            winit_output.dirty = true;
+            if let Some(geometry) = OutputGeometry::new(
+                (new_w, new_h),
+                1.0,
+                Transform::Flipped180,
+            ) {
+                let viewport = geometry.viewport();
+                winit_output.geometry = geometry;
+                let mode = Mode {
+                    size: Size::from((new_w, new_h)),
+                    refresh: 60_000,
+                };
+                winit_output.output.change_current_state(
+                    Some(mode),
+                    Some(Transform::Flipped180),
+                    None,
+                    None,
+                );
+                winit_output.output.set_preferred(mode);
+                winit_output.tracker = OutputDamageTracker::from_output(&winit_output.output);
+                state.set_seat_viewport(winit_output.seat_id, viewport);
             }
-            backend.window().request_redraw();
+        }
+        if redraw {
+            winit_output.dirty = true;
+        }
+
+        #[cfg(feature = "streaming")]
+        if let Some(host) = stream_host.as_mut() {
+            host.poll_offers(state, &mut winit_output.backend);
+            host.poll_sessions(state);
+        }
+
+        if let Err(err) = render_local(&mut winit_output, state) {
+            tracing::warn!(%err, "local winit render failed; skipping frame");
+        }
+
+        #[cfg(feature = "streaming")]
+        if let Some(host) = stream_host.as_mut() {
+            host.render_sessions(state, &mut winit_output.backend, &stream_arrow);
         }
 
         let _ = state.display_handle.flush_clients();
@@ -180,111 +237,166 @@ let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<Dmabuf>(10);
     Ok(())
 }
 
-fn render_space(
-    backend: &mut WinitGraphicsBackend<GlesRenderer>,
-    state: &mut CompositorState,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (renderer, mut framebuffer) = backend.bind().map_err(|e| {
-        tracing::error!("FAILED TO BIND BACKEND: {:?}", e);
-        e
-    })?;    
-    
-    let space_guard = state.space.inner(); 
-    let output = space_guard.outputs().next().expect("No output mapped");
-
-    // We need an array of &Space, not &&Space.
-    // By using *space_guard, we get the Space, and & gets us the single reference.
-    let space_ref: &smithay::desktop::Space<smithay::desktop::Window> = &*space_guard;
-
-    smithay::desktop::space::render_output::<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>, _, _>(
-        output,
-        renderer,
-        &mut framebuffer,
-        1.0,
-        0,
-        [space_ref], // Pass the array directly; it implements IntoIterator
-        &[],
-        &mut state.damage_tracker,
-        [1.0, 0.0, 1.0, 1.0], // Bright Magenta
-    )?;
-
-    // --- FIX: Drop the immutable borrow before mutably borrowing `state` below ---
-    drop(space_guard); 
-    
-    drop(framebuffer); // Ensure framebuffer is dropped before sending frame data
-    
-    render_to_webrtc(renderer, state)?; // Now this mutable borrow will succeed
-    backend.submit(None);
-    
-    Ok(())
-}
-
-use smithay::backend::allocator::Buffer;
-use smithay::backend::renderer::{ImportDma};
-use smithay::backend::allocator::dmabuf::AsDmabuf; // <-- Required for .export()
-use smithay::backend::allocator::Allocator;
-use smithay::backend::allocator::gbm::{GbmAllocator};
-use smithay::backend::allocator::Modifier;
-
-fn render_to_webrtc(
-    renderer: &mut GlesRenderer,
-    state: &mut CompositorState,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let stream_ctrl = state.stream_controller.as_mut().unwrap();
-    let size = stream_ctrl.size;
-    let format = Fourcc::Abgr8888;
-
-    // 1. Query the renderer for all supported formats, and filter for our specific format
-    let mut modifiers: Vec<Modifier> = renderer
-        .dmabuf_formats()
-        .into_iter()
-        .filter(|fmt| fmt.code == format)
-        .map(|fmt| fmt.modifier)
-        .collect();
-
-    // Fallback to an implicit/invalid modifier if the driver doesn't enumerate explicit ones
-    if modifiers.is_empty() {
-        modifiers.push(Modifier::Invalid);
+#[cfg(feature = "streaming")]
+fn streaming_cli_options() -> (bool, u16, Option<std::net::Ipv4Addr>) {
+    let mut lan = false;
+    let mut port: u16 = 3000;
+    let mut host_ip = None;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--lan" => lan = true,
+            "--stream-port" => {
+                i += 1;
+                if let Some(value) = args.get(i) {
+                    port = value.parse::<u16>().unwrap_or(3000);
+                }
+            }
+            "--host-ip" => {
+                i += 1;
+                if let Some(value) = args.get(i) {
+                    host_ip = value.parse::<std::net::Ipv4Addr>().ok();
+                }
+            }
+            _ => {}
+        }
+        i += 1;
     }
+    (lan, port, host_ip)
+}
 
-    // 2. Allocate using the driver-supported modifiers
-    let buffer = state.allocator.create_buffer(
-        size.0 as u32, 
-        size.1 as u32,
-        format,
-        &modifiers 
-    ).expect("GBM allocation failed");
+fn local_seat_id(state: &CompositorState) -> SeatId {
+    state
+        .local_seat_id
+        .or_else(|| state.seat_by_name("local"))
+        .unwrap_or(SeatId(0))
+}
 
-    // 3. Export to Dmabuf 
-    let dmabuf = buffer.export()
-        .map_err(|e| format!("Failed to export Dmabuf: {:?}", e))?;
+fn process_winit_event<I: InputBackend>(
+    state: &mut CompositorState,
+    seat_id: SeatId,
+    event: InputEvent<I>,
+    logical_size: Size<i32, Logical>,
+) {
+    match event {
+        InputEvent::Keyboard { event, .. } => {
+            let pressed = matches!(event.state(), smithay::backend::input::KeyState::Pressed);
+            let keycode: u32 = event.key_code().into();
+            state.handle_seat_input(seat_id, SeatInputEvent::Key { keycode, pressed });
+        }
+        InputEvent::PointerAxis { event, .. } => {
+            let amount = event
+                .amount(Axis::Vertical)
+                .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 120.0))
+                .unwrap_or(0.0);
+            if amount.is_finite() && amount != 0.0 {
+                state.handle_seat_input(
+                    seat_id,
+                    SeatInputEvent::Wheel {
+                        dx: 0.0,
+                        dy: amount,
+                    },
+                );
+            }
+        }
+        InputEvent::PointerMotionAbsolute { event, .. } => {
+            let pos = event.position_transformed(logical_size);
+            state.handle_seat_input(
+                seat_id,
+                SeatInputEvent::PointerMotion {
+                    x: pos.x,
+                    y: pos.y,
+                },
+            );
+        }
+        InputEvent::PointerButton { event, .. } => {
+            let pressed = matches!(event.state(), ButtonState::Pressed);
+            let button = PointerButton::from_evdev_code(event.button_code());
+            state.handle_seat_input(
+                seat_id,
+                SeatInputEvent::PointerButton { button, pressed },
+            );
+        }
+        _ => {}
+    }
+}
 
-    // 4. Import and Bind (should succeed now!)
-    let mut texture = renderer.import_dmabuf(&dmabuf, None)
-        .map_err(|e| format!("Failed to import Dmabuf: {:?}", e))?;
-    let mut offscreen_target = renderer.bind(&mut texture)
-        .map_err(|e| format!("Failed to bind offscreen texture: {:?}", e))?;
+fn render_local(
+    winit_output: &mut WinitOutput,
+    state: &mut CompositorState,
+) -> Result<(), String> {
+    let WinitOutput {
+        backend,
+        output,
+        geometry,
+        tracker,
+        seat_id,
+        last_scene_rev,
+        last_seat_rev,
+        dirty,
+        arrow,
+    } = winit_output;
 
-    // 5. Render output
-    let space_guard = state.space.inner();
-    let space_ref: &smithay::desktop::Space<smithay::desktop::Window> = &*space_guard;
+    let scene_rev = state.scene.revision();
+    let Some(seat_info) = state.seat_render_info(*seat_id) else {
+        return Ok(());
+    };
+    if !*dirty && scene_rev == *last_scene_rev && seat_info.revision == *last_seat_rev {
+        return Ok(());
+    }
+    *last_scene_rev = scene_rev;
+    *last_seat_rev = seat_info.revision;
+    *dirty = false;
 
-    smithay::desktop::space::render_output::<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>, _, _>(
-        state.wayland_output.as_ref().unwrap(),
-        renderer,
-        &mut offscreen_target, 
-        1.0,
-        0,
-        [space_ref],
-        &[],
-        &mut stream_ctrl.damage_tracker,
-        [0.0, 0.0, 0.0, 1.0],
-    ).map_err(|e| format!("Render output failed: {:?}", e))?;
+    let width = geometry.physical_size().0;
+    let height = geometry.physical_size().1;
 
-    drop(offscreen_target);
+    let outcome = {
+        let (renderer, mut framebuffer) = backend
+            .bind()
+            .map_err(|err| format!("winit bind failed: {err:?}"))?;
+        let overlays = build_cursor_overlays(
+            renderer,
+            geometry,
+            seat_info.pointer_pos,
+            &seat_info.cursor,
+            arrow,
+        );
+        let outcome = render_scene(
+            renderer,
+            &mut framebuffer,
+            &state.scene,
+            &seat_info.camera,
+            geometry,
+            tracker,
+            &state.windows,
+            overlays,
+            Color32F::new(0.06, 0.07, 0.10, 1.0),
+            0,
+        )
+        .map_err(|err| format!("render_scene failed: {err}"))?;
+        if let Err(err) = outcome.sync.wait() {
+            tracing::warn!(?err, "winit sync wait interrupted");
+        }
+        outcome.damaged
+    };
 
-    // 6. Send frame
-    let _ = stream_ctrl.frame_tx.try_send(dmabuf);
-
+    if outcome {
+        let damage = Rectangle::<i32, Physical>::from_size(Size::from((width, height)));
+        backend
+            .submit(Some(&[damage]))
+            .map_err(|err| format!("winit submit failed: {err:?}"))?;
+        let output_ref: &Output = output;
+        let elapsed = state.start_time.elapsed();
+        for window in state.windows.values() {
+            window.send_frame(output_ref, elapsed, Some(Duration::ZERO), |_, _| {
+                Some(output_ref.clone())
+            });
+        }
+    }
     Ok(())
 }
+
+#[allow(dead_code)]
+fn _assert_viewport(_: Viewport) {}

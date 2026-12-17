@@ -54,7 +54,7 @@ Unlike a traditional window manager (tiling or floating), this is a **Zooming Us
 - **Renderer/context model:** one winit-owned `GlesRenderer`/EGL context renders the local output and each offscreen stream output sequentially on the calloop thread. No second EGL/surfaceless context, headless backend, or GBM/dmabuf export for the prototype; an independent surfaceless EGL context is documented only as a future winit-free fallback. `GlesRenderer`, offscreen `GlesTexture` targets, framebuffers, and `GlesMapping`s are `!Send` and never leave the calloop thread; only owned CPU frames cross to the streaming tokio thread.
 - **Shared render entry point:** `src/render/` exposes a concrete-`GlesRenderer` `render_scene` taking a bound framebuffer/target, `&CanvasScene`, `&Camera`, `&OutputGeometry`, `&mut OutputDamageTracker`, a handler-provided surface-element source mapping visible `WindowId`s to client render elements, overlay elements (the owning seat's per-seat cursor overlay), clear color, and age/damage mode. It culls via core, converts world rects through camera view space into physical pixels, applies `placement.world_scale * camera.zoom * output_scale` as render transform while client buffers stay native-resolution, preserves z-order, draws overlays on top, calls `tracker.render_output(...)`, and returns `RenderOutcome` with damage status and `SyncPoint` for the caller to wait on, then submit or read back. Frame callbacks stay in the handler/compositor layer.
 - **Offscreen readback:** after waiting the `SyncPoint`, `ExportMem::copy_framebuffer(full region, Fourcc::Abgr8888)` + `map_texture` copies into an owned top-down CPU frame `Frame { width, height, format, stride, bytes: Vec<u8> }` with documented channel order and Y-flip normalized from `mapping.flipped()`; the mapping/borrow is dropped before sending. Readback format/row order is checked with a deterministic test pattern.
-- **Pacing/backpressure:** stream rendering is demand-driven. An initial full frame is sent on session attach; a stream is marked dirty on scene/camera/cursor/geometry changes. Render/readback occurs only when dirty, an encoder frame slot is available, and the per-stream minimum frame interval (~30 fps target) has elapsed; otherwise coalesce/drop intermediate states and stay dirty. At most one queued/in-flight frame per stream (latest-wins); calloop never blocks on the encoder; offscreen frames use `age = 0` full redraws when due and do no idle render/readback.
+- **Pacing/backpressure:** stream rendering is demand-driven. An initial full frame plus a short priming burst is sent on session attach; a stream is marked dirty on scene/camera/cursor/geometry changes. Render/readback occurs only when dirty, an encoder frame slot is available, and the per-stream minimum frame interval (~30 fps target) has elapsed; otherwise coalesce/drop intermediate states and stay dirty. At most one queued/in-flight frame per stream (latest-wins); calloop never blocks on the encoder; offscreen frames use `age = 0` full redraws when due. While a stream session is connected, emit a low-rate (~1 fps) keepalive frame when otherwise idle so browser video receivers stay live (validated with Firefox during integration).
 - **Failure isolation/cleanup:** no render/output/readback/cleanup path panics. Offscreen creation/readback/encoding failures are per-stream (log, skip/drop frame, or tear down that stream session) without disrupting the local winit output. Stream teardown cleans up seat/output/target/tracker on the calloop thread. Winit errors log/skip the frame and handle context loss/close. The DRM/GBM-free guarantee applies to repo code and Smithay features (no explicit `/dev/dri` open, `GbmAllocator`, or DRM/GBM features in default); libEGL/Mesa may still probe device nodes internally.
 
 ### 5. Streaming (`src/streaming/`, feature-gated: `streaming`)
@@ -69,6 +69,13 @@ Unlike a traditional window manager (tiling or floating), this is a **Zooming Us
 - **DataChannel/input:** one reliable ordered DataChannel labelled `input` carrying small JSON text messages client → server: `pointer_move {x,y}` with normalized `[0,1]` coordinates relative to the displayed video content box (coalesced client-side to one per animation frame), `pointer_button {button:"left"|"middle"|"right", pressed}`, `wheel {dx,dy}` normalized wheel deltas, and `key {code:<DOM KeyboardEvent.code>, pressed}` mapped server-side via a whitelist table to Linux evdev keycodes for the default XKB layout. Keep the stream viewport fixed at 1280×720 for this prototype (no browser-driven resize/renegotiation and no viewport messages); session lifecycle follows connection/DataChannel open/close, not protocol messages. Browser page shows connection status, uses `<video autoplay muted playsinline>`, computes pointer coordinates from the video content rect, uses `setPointerCapture` during drags, hides the local cursor over the video so the server-rendered seat cursor is visible, and captures keyboard while focused; no touch/IME/gesture protocol in this prototype.
 - **Security/robustness:** no auth, TURN/STUN, TLS certificate service, or public deployment; loopback is default and explicit LAN mode documents that any device on the LAN can connect. Enforce bounded HTTP request size, clean HTTP errors on SDP parse failures, bounded JSON message size, finite/clamped pointer coordinates, allowed button/code values, rate-limited logging, and drop invalid/unknown messages without panicking. `catch_unwind` isolates per-session worker failures; a failed worker ends only its session and never disturbs local winit or other sessions. No automatic reconnect, dynamic bitrate/resolution adaptation, or session persistence; document these as prototype limits.
 
+### 6. State, event loop & module seams
+- `CompositorState` owns: `CanvasScene`, `HashMap<WindowId, smithay::desktop::Window>` plus the root `WlSurface -> WindowId` mapping, the compositor-owned `SeatId -> SeatContext` map, Smithay `SeatState<Self>`, Wayland globals/handles (compositor, xdg-shell, `wl_shm`, data-device, display handle), `local_seat_id`, monotonic id/cascade counters, `running`, and `start_time`. It owns no outputs, renderers, offscreen targets, frame channels, encoders, or tokio handles.
+- The backend/render-host layer outside state owns `WinitOutput` and feature-gated `StreamHost`/`StreamOutput`s (`src/backends/winit.rs`, `src/backends/stream_output.rs`); both use the shared `render_scene` entry point in `src/render/`. Winit resize/redraw/close signals are deferred through `Rc<RefCell<WinitControl>>`; render dirtiness is derived from `CanvasScene::revision()` and per-seat `SeatContext::revision`.
+- Single calloop loop: wayland display generic source, listening socket source, and winit event source are registered; the loop dispatches with a 16 ms timeout, then processes deferred winit control, streaming offer/session bridge events (when enabled), renders dirty local then stream outputs, and flushes Wayland clients. `main.rs` has no `#[tokio::main]` or extra runtime.
+- Module layout: `src/lib.rs` exposes modules for the binary and tests; `src/core/` is pure geometry/camera/scene; `src/render/` owns Smithay-aware `OutputGeometry`, `render_scene`, `readback`, and cursor overlays; `src/input.rs` owns the seat-agnostic input pipeline and typed `RemoteInput`; `src/handlers/` owns Wayland protocol callbacks; `src/backends/` owns winit and stream outputs; `src/streaming/` owns the only tokio runtime (`StreamingService`), signaling server, session workers, encoder, and browser page. Stale scaffolding (`Arc<Mutex<Space<Window>>>`, global damage trackers/output flags/`StreamController`, dual outputs, duplicate runtime) is removed.
+- Non-test code in init/render/protocol/streaming paths must not use `.unwrap()`/`.expect()`/panic macros; fallible operations propagate/log errors. `cargo clippy --all-targets -- -D warnings` and `cargo clippy --all-targets --features streaming -- -D warnings` stay clean.
+
 ## Guardrails / Invariants
 - **Never panic in the render loop or initialization:** no `.unwrap()`/`.expect()` on fallible I/O, locks, or protocol state. Handle `Result`/`Option`. Report mutex poisoning without panicking.
 - **Do not touch the DRM backend** until its phase. No opening `/dev/dri/*`, no `GbmAllocator` construction in the default `--backend winit` path. DRM/GBM code is gated or not compiled until Phase 5.
@@ -77,9 +84,10 @@ Unlike a traditional window manager (tiling or floating), this is a **Zooming Us
 - **Event loop:** the core is a single synchronous calloop loop. Wayland display dispatch must be registered and driven. Async does not own the main loop.
 - Keep `AGENTS.md` updated when a contract changes; do not create a second plan document.
 
-## Current Status (Phase 1 in progress)
-- Core Wayland globals, xdg-shell, shm, data-device, a nested winit backend, and basic pointer/zoom input exist but do not yet follow the contracts above.
-- Known debt is listed at the bottom and is addressed in Phase 0/1 before new features.
+## Current Status (multi-seat streaming prototype implemented)
+- Phases 0–4 prototype is implemented: pure core scene/camera, shared winit `GlesRenderer` + `render_scene`, per-seat context/input/cursor, feature-gated offscreen stream outputs, and the `str0m`/VP8 WebRTC bridge with bundled signaling page (loopback HTTP default, explicit LAN self-signed HTTPS).
+- Verified: `cargo clippy --offline --all-targets -- -D warnings` (default and `--features streaming`) clean; unit tests pass in both configurations; local winit maps and renders `weston-terminal`; loopback and LAN HTTPS signaling endpoints respond; headless Firefox completes ICE/DTLS, opens the `input` DataChannel, receives VP8 keyframes/delta frames plus keepalives, and injects pointer/button/wheel/keyboard input; readback of a windowed scene is upright.
+- Remaining prototype limits are listed under Known Debt; Phase 5 (DRM/stitching) remains future.
 
 ## Roadmap
 
@@ -120,20 +128,24 @@ Unlike a traditional window manager (tiling or floating), this is a **Zooming Us
 - Desktop stitching on the canvas.
 
 ## Project Structure
-- `src/main.rs` — orchestrator, CLI/backend selection, tracing init, calloop setup.
-- `src/state.rs` — `CompositorState`: Model + seat map + Wayland handles. No per-output or streaming-encoder state.
-- `src/core/` — Model: scene graph, `Camera`, world math, frustum culling, seat model.
-- `src/handlers/` — Wayland protocol callbacks (compositor, xdg_shell, shm, data_device, seat/input).
-- `src/backends/` — `winit` (current), `headless`, `drm` (later). Per-output state and `render_scene`.
-- `src/streaming/` — feature-gated WebRTC/encoder bridge (Phase 4).
+- `src/lib.rs` — library module surface used by `main.rs` and tests.
+- `src/main.rs` — CLI/backend selection, tracing init, calloop setup.
+- `src/state.rs` — `CompositorState`: pure scene, seat map, Wayland handles; no output/renderer/streaming state.
+- `src/core/` — pure std-only model: geometry, `Camera`, `CanvasScene`, world-space culling.
+- `src/input.rs` — seat-agnostic `SeatInputEvent` pipeline and typed `RemoteInput`.
+- `src/render/` — `OutputGeometry`, shared `render_scene`, CPU `Frame` readback, per-seat cursor overlays.
+- `src/handlers/` — Wayland protocol callbacks (compositor, xdg-shell, shm, data-device, seat).
+- `src/backends/` — `winit` output/event loop; `stream_output` (feature-gated) for offscreen stream outputs and the calloop↔streaming bridge.
+- `src/streaming/` — feature-gated signaling service (`axum`/tokio), per-session worker (`str0m` + VP8), protocol parser, browser page.
 
 ## Development Commands
-- **Run nested compositor:** `cargo run -- --backend winit` (safe over SSH/Waypipe)
+- **Run nested compositor:** `cargo run -- --backend winit` (safe over SSH/Waypipe; default build has no streaming deps)
 - **Run with protocol logging:** `WAYLAND_DEBUG=1 cargo run -- --backend winit`
 - **Run a client:** use the socket name printed at startup: `WAYLAND_DISPLAY=<printed-name> foot`
-  (do not hardcode `wayland-1`; ensure `XDG_RUNTIME_DIR` is set)
-- **Lint / test:** `cargo clippy -- -D warnings`, `cargo test`
-- **Streaming build (Phase 4+):** `cargo run --features streaming -- --backend winit`
+  (do not hardcode `wayland-1`; ensure `XDG_RUNTIME_DIR` is set; `weston-terminal`/`alacritty` also work)
+- **Streaming build:** `cargo run --features streaming -- --backend winit` (prints `STREAM_URL` and `STREAM_HOST_IP`; opens `http://127.0.0.1:3000/` by default)
+- **Streaming LAN mode:** `cargo run --features streaming -- --backend winit --lan --host-ip <lan-ipv4> [--stream-port 3000]` (serves self-signed HTTPS on the selected LAN interface)
+- **Lint / test:** `cargo clippy --all-targets -- -D warnings`, `cargo test`; add `--features streaming` for the streaming build.
 
 ## Coding Guidelines
 - Memory-safe, borrow-checker-friendly code; avoid interior mutability and locks in the model where plain ownership works.
@@ -142,11 +154,11 @@ Unlike a traditional window manager (tiling or floating), this is a **Zooming Us
 - Keep protocol/lifecycle state per client/surface in Smithay user-data, not in globals.
 
 ## Known Debt / Open Questions
-- `Space` wrapped in `Arc<Mutex<...>>` in `core/`; `.expect()` on mutex poison.
-- Unconditional DRM/GBM open in `CompositorState::new()`; panic on failure.
-- WebRTC/damabuf export inside `winit.rs` + `StreamController`/global allocator in state.
-- Multiple hardcoded `1280x720` damage trackers; global `damage_tracker`/`wayland_output`/flags.
-- Seats stored but input handlers wired to one seat; single global `grabbed_window`/`camera`.
-- `#[tokio::main]` plus a second manual runtime in `main.rs`.
-- `"*"` dependency versions; untracked `src/`; leftover `test.txt`; duplicated `Gemini.md`.
-- Open question: how a seat acquires multiple input devices (e.g. remote + local over one seat) — define when Phase 3 starts.
+- Prototype interaction limits: left/middle/wheel are compositor gestures (client pointer clicks and client-initiated xdg move/resize are not forwarded), touch/gesture/IME input is unsupported, and keyboard layout is the server default XKB layout.
+- Named cursor icons use an embedded default arrow; `wp_cursor_shape_v1`/XCursor themes and HiDPI cursor assets are not implemented. Stream output scale is fixed at `1.0`.
+- Stream viewport is fixed at 1280×720 with no browser-driven resize/renegotiation, automatic reconnect/resume, dynamic bitrate/resolution adaptation, or session persistence.
+- Signaling has no auth/TURN/STUN/mTLS; LAN mode trusts any client on the LAN; `str0m` has no NIC enumeration/mDNS resolver.
+- The `VideoEncoder` adapter is in place but only the pure-Rust `vp8-encoder` path is wired; `shiguredo_libvpx` fallback is not implemented. Software GL (`llvmpipe`) + synchronous readback + debug build tested around ~5 fps; 30 fps target still needs a release/real-GPU benchmark.
+- Each seat binds one input source; multiple source/device arbitration per seat is deferred. Smithay `SeatState` retains internal entries after seat teardown (global/capabilities are removed).
+- Local output advertises the only `wl_output` global; `OutputManagerState`/xdg-output and the client `linux-dmabuf` protocol are not wired (clients use `wl_shm`).
+- Live-browser/headless smoke validation is manual (not yet an automated CI harness); repo tests cover core scene/camera, protocol parsing/encoding, and synthetic two-seat input/lifecycle.
