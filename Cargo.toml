@@ -1,0 +1,16 @@
+[package]
+name = "aethel-wm"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Smithay provides the compositor framework and the nested winit backend.
+smithay = { version = "=0.7.0", default-features = true, features = ["backend_winit", "renderer_gl", "desktop", "wayland_frontend", "renderer_glow", "backend_gbm"] }
+tokio = { version = "=1.49.0", features = ["rt-multi-thread", "sync", "macros"] }
+# Calloop drives the main event loop.
+calloop = "=0.13.0"
+
+# Structured logging/tracing.
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.22", features = ["env-filter"] }
+wayland-server = "=0.31.11"
