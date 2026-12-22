@@ -1,0 +1,1112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prototype · Collaboration presence and shared-window shell</title>
+<style>
+  /* ============================================================
+     Throwaway prototype for ticket 05.
+     Three structurally different UI variants, switchable with
+     ?variant=A|B|C and the floating prototype bar.
+     ============================================================ */
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: #06090f;
+    color: #e8eef7;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, select { font: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, select:focus-visible { outline: 2px solid #f3e27a; outline-offset: 2px; }
+  #app { min-height: 100vh; }
+
+  /* ---------- shared mock-window interior (content only; chrome is per variant) ---------- */
+  .mwin { position: absolute; color: #dbe6f3; --owner: #6aa9ff; --owner-rgb: 106,169,255; transition: box-shadow .18s ease, filter .18s ease; }
+  .mwin-clip { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: #0f1722; }
+  .titlebar { flex: 0 0 25px; min-width: 0; display: flex; align-items: center; gap: 5px; padding: 0 7px; background: #151f2c; border-bottom: 1px solid rgba(255,255,255,.07); color: #b7c4d6; font-size: 9.5px; }
+  .traffic { display: flex; gap: 3px; flex-shrink: 0; }
+  .traffic i { width: 5px; height: 5px; border-radius: 50%; background: #3d4a5d; }
+  .traffic i:first-child { background: #ff6b6b; }
+  .traffic i:nth-child(2) { background: #ffb454; }
+  .traffic i:nth-child(3) { background: #45d6a4; }
+  .win-app { flex: 0 0 15px; width: 15px; height: 15px; border-radius: 4px; background: var(--tint, #6aa9ff); color: #071018; font-weight: 800; font-size: 6.5px; display: inline-flex; align-items: center; justify-content: center; letter-spacing: -.02em; }
+  .win-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; letter-spacing: .005em; }
+  .win-private { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px; border: 1px solid #354255; border-radius: 4px; color: #8e9cb0; font-size: 8px; }
+  .win-private svg { width: 8px; height: 8px; }
+  .win-content { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #0c131c; display: flex; flex-direction: column; }
+
+  .mock-body { flex: 1; min-height: 0; overflow: hidden; position: relative; }
+  .editor-body { display: flex; background: #0b1119; }
+  .ed-rail { flex: 0 0 18%; padding: 12px 7px; display: flex; flex-direction: column; gap: 8px; background: #0a1017; border-right: 1px solid rgba(255,255,255,.055); }
+  .ed-file { height: 4px; width: 86%; border-radius: 3px; background: #263447; }
+  .ed-file.short { width: 62%; }
+  .ed-file.on { background: #6aa9ff; width: 100%; height: 5px; box-shadow: 0 0 8px rgba(106,169,255,.45); }
+  .ed-doc { flex: 1; min-width: 0; padding: 12px 13px; display: flex; flex-direction: column; gap: 7px; }
+  .ed-kicker, .note-kicker, .mini-kicker { font-size: 7px; font-weight: 800; letter-spacing: .14em; color: #6f829a; text-transform: uppercase; }
+  .ed-title { font-size: 13px; line-height: 1.15; font-weight: 750; color: #eef5ff; letter-spacing: -.01em; }
+  .ed-line, .note-line { height: 4px; border-radius: 4px; background: #263447; }
+  .w92 { width: 92%; } .w88 { width: 88%; } .w86 { width: 86%; } .w80 { width: 80%; } .w65 { width: 65%; } .w64 { width: 64%; }
+  .ed-para { margin: 3px 0 0; font-size: 9px; line-height: 1.45; color: #a8b8cb; }
+  .ed-caret { display: inline-block; width: 1.5px; height: 10px; vertical-align: -1px; background: #45d6a4; margin-left: 1px; animation: blink 1.2s steps(1) infinite; }
+  .ed-callout { display: flex; align-items: center; gap: 5px; padding: 5px 7px; border-radius: 6px; background: rgba(69,214,164,.09); border: 1px solid rgba(69,214,164,.18); color: #9fe6cf; font-size: 8.5px; }
+  .ed-check { width: 11px; height: 11px; border-radius: 50%; background: #45d6a4; color: #04120e; display: inline-grid; place-items: center; font-size: 7px; font-weight: 900; }
+  .ed-code { margin-top: 2px; padding: 7px 8px; border-radius: 6px; background: #080d14; border: 1px solid rgba(255,255,255,.05); display: flex; flex-direction: column; gap: 5px; }
+  .ed-code span { height: 3px; border-radius: 3px; background: #2d4057; width: 68%; }
+  .ed-code span:nth-child(2) { width: 48%; background: #3f6c5e; margin-left: 10px; }
+  .ed-code span:nth-child(3) { width: 56%; margin-left: 10px; }
+
+  .chart-body { display: flex; flex-direction: column; padding: 11px 12px 9px; gap: 8px; background: #0b1315; }
+  .chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .chart-head strong { display: block; margin-top: 2px; font-size: 12px; color: #ecf8f4; }
+  .chart-chip { flex-shrink: 0; padding: 3px 6px; border-radius: 999px; background: rgba(69,214,164,.12); border: 1px solid rgba(69,214,164,.24); color: #91e7c9; font-size: 7.5px; font-weight: 700; }
+  .chart-plot { flex: 1; min-height: 0; display: flex; gap: 6px; padding-top: 2px; border-bottom: 1px solid rgba(255,255,255,.09); }
+  .chart-y { flex: 0 0 12px; display: flex; flex-direction: column; justify-content: space-between; padding-bottom: 2px; }
+  .chart-y i { display: block; height: 1px; width: 8px; background: rgba(255,255,255,.16); }
+  .chart-bars { flex: 1; display: flex; align-items: flex-end; justify-content: space-around; gap: 8px; padding: 0 4px; }
+  .chart-col { flex: 1; max-width: 28px; height: 100%; display: flex; align-items: flex-end; gap: 2px; }
+  .chart-col i { flex: 1; border-radius: 3px 3px 0 0; background: #45d6a4; box-shadow: 0 0 10px rgba(69,214,164,.18); }
+  .chart-col i.alt { background: rgba(69,214,164,.28); box-shadow: none; }
+  .chart-legend { flex: 0 0 auto; display: flex; gap: 12px; font-size: 7.5px; color: #809591; }
+  .chart-legend span { display: inline-flex; align-items: center; gap: 4px; }
+  .chart-legend i { width: 6px; height: 6px; border-radius: 2px; background: #45d6a4; display: inline-block; }
+  .chart-legend i.muted { background: rgba(69,214,164,.3); }
+
+  .vault-body { padding: 11px; display: flex; flex-direction: column; gap: 6px; background: #101018; }
+  .vault-head { display: flex; gap: 7px; align-items: center; margin-bottom: 3px; }
+  .vault-lock { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: rgba(255,127,150,.13); color: #ff9daf; border: 1px solid rgba(255,127,150,.25); }
+  .vault-lock svg { width: 11px; height: 11px; }
+  .vault-head strong { display: block; font-size: 10px; color: #f4ecf0; }
+  .vault-head span { display: block; margin-top: 1px; color: #8a8391; font-size: 7.5px; }
+  .vault-row { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 5px; background: rgba(255,255,255,.035); font-size: 8px; color: #b7afc0; }
+  .vault-row em { margin-left: auto; font-style: normal; color: #6e667b; letter-spacing: .14em; font-size: 7px; }
+  .vdot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
+  .vault-note { margin-top: auto; padding-top: 6px; font-size: 7.5px; color: #7e7787; border-top: 1px dashed rgba(255,255,255,.08); }
+
+  .note-body { padding: 12px; display: flex; flex-direction: column; gap: 8px; background: #0d1219; }
+  .note-title { font-size: 12px; font-weight: 750; color: #eef5ff; line-height: 1.2; }
+  .note-tags { display: flex; gap: 4px; margin-top: 2px; }
+  .note-tags span { width: 24px; height: 5px; border-radius: 5px; background: #2b3a50; }
+  .generic-body { padding: 13px; display: flex; flex-direction: column; gap: 8px; background: #0d1219; align-items: flex-start; }
+  .generic-icon { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--tint, #6aa9ff); color: #061018; font-size: 10px; font-weight: 850; }
+  .generic-body strong { font-size: 11px; color: #eef5ff; }
+  .generic-rows { align-self: stretch; margin-top: 3px; display: flex; flex-direction: column; gap: 6px; }
+  .generic-rows span { height: 18px; border-radius: 5px; background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.05); }
+
+  /* ---------- shared pointer shape ---------- */
+  .ptr { position: absolute; z-index: 40; pointer-events: none; --c: #6aa9ff; --crgb: 106,169,255; }
+  .ptr-shape { position: absolute; left: 0; top: 0; display: block; }
+  .ptr[data-shape="ibeam"] .ptr-shape { transform: translate(-10px, -10px); }
+  .ptr[data-shape="arrow"] .ptr-shape, .ptr[data-shape="hand"] .ptr-shape { transform: translate(-2px, -1px); }
+  .ptr-shape svg { display: block; overflow: visible; }
+  @keyframes pulse { 0% { transform: scale(.72); opacity: .7; } 70% { transform: scale(1.45); opacity: 0; } 100% { transform: scale(1.45); opacity: 0; } }
+  @keyframes blink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .ptr-pulse, .ed-caret { animation: none !important; } }
+
+  /* ============================================================
+     VARIANT A — Split canvas + side rail
+     ============================================================ */
+  .vA {
+    height: 100vh; min-height: 660px; box-sizing: border-box;
+    display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+    gap: 16px; padding: 16px 16px 84px;
+    background: #080c13;
+  }
+  .vA .host-pane { min-height: 0; }
+  .vA .surfaceA {
+    position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: 18px;
+    border: 1px solid #202c3d;
+    background:
+      radial-gradient(circle at 22% 14%, rgba(106,169,255,.16), transparent 40%),
+      radial-gradient(circle at 82% 76%, rgba(69,214,164,.09), transparent 42%),
+      #0b1119;
+  }
+  .vA .surfaceA::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background-image: radial-gradient(rgba(255,255,255,.12) 1px, transparent 1px);
+    background-size: 24px 24px; opacity: .5;
+  }
+  .vA .surfaceA::after {
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.14), transparent);
+  }
+  .vA .pane-labelA { position: absolute; z-index: 55; top: 16px; left: 16px; display: flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 9px; background: rgba(8,13,21,.72); border: 1px solid rgba(255,255,255,.09); backdrop-filter: blur(10px); font-size: 9px; letter-spacing: .12em; font-weight: 750; color: #8fa1b8; text-transform: uppercase; }
+  .vA .pane-labelA b { color: #e8f1ff; font-size: 10px; letter-spacing: 0; text-transform: none; font-weight: 700; }
+  .vA-win .mwin-clip { border-radius: 11px; border: 1px solid rgba(255,255,255,.11); background: #0f1722; box-shadow: 0 16px 34px rgba(0,0,0,.46); }
+  .vA-win.shared { outline: 2px solid var(--owner); outline-offset: 2px; box-shadow: 0 0 0 5px rgba(var(--owner-rgb), .13), 0 18px 38px rgba(0,0,0,.5); }
+  .vA-win.private .mwin-clip { border-color: rgba(255,255,255,.08); box-shadow: 0 12px 26px rgba(0,0,0,.36); }
+  .vA-win .pips { position: absolute; right: 11px; top: -13px; display: flex; gap: 4px; z-index: 5; }
+  .focus-pip { display: inline-grid; place-items: center; font-weight: 850; }
+  .fp-A { width: 17px; height: 17px; border-radius: 50%; background: var(--c); color: #061018; font-size: 8px; border: 2px solid #0b111a; box-shadow: 0 0 0 1px rgba(var(--crgb), .65), 0 3px 8px rgba(0,0,0,.35); }
+  .vA .ptrA .ptr-shape svg { width: 24px; height: 24px; filter: drop-shadow(0 3px 5px rgba(0,0,0,.55)); }
+  .vA .ptrA .ptr-label { position: absolute; left: 15px; top: 15px; padding: 3px 8px; border-radius: 999px; background: var(--c); color: #041018; border: 1px solid rgba(255,255,255,.35); font-size: 9.5px; font-weight: 800; white-space: nowrap; box-shadow: 0 5px 14px rgba(0,0,0,.38); }
+  .vA .ptrA.own .ptr-label { border-color: #f5fbff; }
+  .vA .ptrA .ptr-pulse { position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid rgba(var(--crgb), .5); animation: pulse 2.6s ease-out infinite; }
+  .host-room-pill { position: absolute; z-index: 60; top: 16px; right: 16px; display: inline-flex; align-items: center; gap: 7px; padding: 8px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.14); background: rgba(10,16,26,.78); color: #e8f0fb; font-size: 10px; font-weight: 700; backdrop-filter: blur(12px); box-shadow: 0 10px 22px rgba(0,0,0,.3); }
+  .host-room-pill span { color: #f3e27a; font-size: 14px; line-height: 1; }
+  .host-panel-a { position: absolute; z-index: 60; top: 16px; right: 16px; width: 232px; max-height: calc(100% - 34px); overflow: auto; padding: 12px; border-radius: 14px; background: rgba(10,16,26,.86); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(16px); box-shadow: 0 16px 34px rgba(0,0,0,.38); font-size: 10px; }
+  .host-panel-a header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .eyebrow { font-size: 8px; font-weight: 800; letter-spacing: .13em; text-transform: uppercase; color: #7e91a9; }
+  .host-panel-a header strong { display: block; margin-top: 2px; font-size: 12px; color: #f0f6ff; }
+  .panel-collapse { width: 22px; height: 22px; border-radius: 7px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.04); color: #b8c6d8; line-height: 1; }
+  .people-list, .glass-people { display: flex; flex-direction: column; gap: 7px; }
+  .person { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .person .avatar { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; flex: 0 0 auto; background: var(--c); color: #051018; font-size: 9px; font-weight: 850; box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); }
+  .person .p-text { min-width: 0; flex: 1; }
+  .person .p-text strong { display: block; color: #eaf3ff; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .person .p-text span { display: block; color: #8092a8; font-size: 8.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .online-dot { width: 6px; height: 6px; border-radius: 50%; background: #45d6a4; box-shadow: 0 0 8px rgba(69,214,164,.6); flex: 0 0 auto; }
+  .panel-rule { height: 1px; background: rgba(255,255,255,.09); margin: 10px 0; }
+  .win-admin-list { display: flex; flex-direction: column; gap: 7px; margin-top: 6px; }
+  .win-admin-row { padding: 7px 8px; border-radius: 9px; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.065); }
+  .war-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .war-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; background: var(--c); }
+  .war-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e8f1fc; font-weight: 650; font-size: 9.5px; }
+  .war-state { font-size: 8px; color: #8fa2b9; flex-shrink: 0; }
+  .war-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .mini-btn { border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.055); color: #d9e6f7; padding: 4px 7px; border-radius: 6px; font-size: 8.5px; font-weight: 700; line-height: 1.1; }
+  .mini-btn:hover { background: rgba(255,255,255,.1); }
+  .mini-btn.danger { color: #ffb1bb; border-color: rgba(255,107,107,.28); background: rgba(255,107,107,.08); }
+  .mini-btn.accent { color: #071018; background: var(--c, #6aa9ff); border-color: transparent; }
+  .notice { position: absolute; z-index: 75; display: flex; align-items: flex-start; gap: 7px; max-width: 280px; padding: 8px 9px; border-radius: 10px; background: rgba(9,15,25,.92); border: 1px solid rgba(255,255,255,.14); backdrop-filter: blur(12px); box-shadow: 0 10px 24px rgba(0,0,0,.35); color: #e8f1fc; font-size: 9.5px; line-height: 1.35; }
+  .notice .n-dot { width: 6px; height: 6px; border-radius: 50%; background: #ffb454; flex: 0 0 auto; margin-top: 3px; box-shadow: 0 0 8px rgba(255,180,84,.45); }
+  .notice button { border: 0; background: transparent; color: #92a4ba; font-size: 14px; line-height: 1; padding: 0 0 0 3px; }
+  .notice-A.host { left: 16px; bottom: 16px; }
+  .notice-A.guest { left: 12px; right: 12px; bottom: 12px; max-width: none; justify-content: flex-start; }
+  .guest-col-a { min-height: 0; display: flex; align-items: center; }
+  .browserA { width: 100%; border-radius: 16px; overflow: hidden; background: #0d141e; border: 1px solid #293548; box-shadow: 0 24px 50px rgba(0,0,0,.45); }
+  .browser-top { display: flex; align-items: center; gap: 9px; }
+  .browser-dots { display: flex; gap: 4px; }
+  .browser-dots i { width: 7px; height: 7px; border-radius: 50%; background: #3a4658; }
+  .browser-dots i:first-child { background: #ff6b6b; } .browser-dots i:nth-child(2) { background: #ffb454; } .browser-dots i:nth-child(3) { background: #45d6a4; }
+  .browser-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 5px; color: #91a3b8; font-size: 9.5px; }
+  .browser-url svg { width: 9px; height: 9px; flex-shrink: 0; }
+  .browser-live { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; font-size: 8.5px; color: #9db2c8; }
+  .browser-live i { width: 6px; height: 6px; border-radius: 50%; background: #45d6a4; box-shadow: 0 0 6px rgba(69,214,164,.6); }
+  .browser-top-A { height: 34px; padding: 0 11px; background: #121b28; border-bottom: 1px solid rgba(255,255,255,.07); }
+  .guest-page-a { display: flex; min-height: 0; }
+  .guest-main-a { flex: 1; min-width: 0; padding: 14px; display: flex; flex-direction: column; gap: 9px; }
+  .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; background: #080d15; }
+  .stage-a { border-radius: 11px; border: 1px solid #243247; background: radial-gradient(circle at 22% 15%, rgba(106,169,255,.13), transparent 44%), radial-gradient(circle at 80% 80%, rgba(69,214,164,.08), transparent 44%), #0a1019; }
+  .stage-a::before, .stage-b::before, .stage-c::before { content: ""; position: absolute; inset: 0; pointer-events: none; background-image: radial-gradient(rgba(255,255,255,.09) 1px, transparent 1px); background-size: 20px 20px; opacity: .45; }
+  .guest-modebar-a { display: flex; align-items: center; gap: 9px; min-height: 32px; }
+  .mode-toggle { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: rgba(255,255,255,.055); border: 1px solid rgba(255,255,255,.1); }
+  .mode-toggle button { border: 0; border-radius: 6px; background: transparent; color: #8fa2b8; padding: 5px 9px; font-size: 9px; font-weight: 750; line-height: 1; }
+  .mode-toggle button.on { background: #e9f2ff; color: #08101b; box-shadow: 0 2px 7px rgba(0,0,0,.25); }
+  .mode-hint { color: #8194aa; font-size: 9px; line-height: 1.3; }
+  .guest-rail-a { flex: 0 0 184px; border-left: 1px solid rgba(255,255,255,.07); padding: 14px 12px; display: flex; flex-direction: column; gap: 14px; background: #101823; }
+  .me-card { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 10px; background: rgba(69,214,164,.075); border: 1px solid rgba(69,214,164,.2); }
+  .me-card .avatar { width: 28px; height: 28px; border-radius: 9px; background: #45d6a4; color: #04140f; display: grid; place-items: center; font-size: 10px; font-weight: 850; }
+  .me-card strong { display: block; font-size: 10px; color: #effbf7; }
+  .me-card span { display: block; font-size: 8px; color: #92b9ab; margin-top: 1px; }
+  .rail-section { display: flex; flex-direction: column; gap: 7px; }
+  .rail-people { display: flex; flex-direction: column; gap: 7px; }
+  .rail-person { display: flex; align-items: center; gap: 6px; font-size: 9px; color: #d6e3f3; }
+  .rail-person .r-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px rgba(var(--crgb), .18); flex: 0 0 auto; }
+  .rail-person .r-role { margin-left: auto; font-size: 7.5px; color: #7f91a7; }
+  .own-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .own-row .o-dot { width: 6px; height: 6px; border-radius: 50%; background: #45d6a4; flex: 0 0 auto; }
+  .own-row .o-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; color: #d9e6f4; }
+  .pill-btn { border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.05); color: #cbd9e9; padding: 3px 6px; border-radius: 6px; font-size: 7.5px; font-weight: 750; flex-shrink: 0; }
+  .pill-btn.is-shared { color: #071812; background: #45d6a4; border-color: transparent; }
+  .pill-btn:hover { filter: brightness(1.1); }
+  .rail-empty, .tray-empty { font-size: 8.5px; color: #73859a; font-style: italic; }
+  .rail-note { margin-top: auto; padding-top: 9px; border-top: 1px dashed rgba(255,255,255,.09); color: #708399; font-size: 8px; line-height: 1.4; }
+  .app-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .app-tile { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 5px 6px; border-radius: 7px; border: 1px solid rgba(255,255,255,.08); background: rgba(255,255,255,.035); color: #d8e6f6; text-align: left; font-size: 8px; line-height: 1.1; }
+  .app-tile:hover { background: rgba(255,255,255,.075); }
+  .app-ic { flex: 0 0 18px; width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; background: var(--tint, #6aa9ff); color: #061018; font-size: 6.5px; font-weight: 850; }
+  .app-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rail-foot { font-size: 7.5px; color: #6f8196; line-height: 1.35; }
+  .empty { position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 22px; text-align: center; background: radial-gradient(circle at 50% 45%, rgba(12,22,35,.7), rgba(7,12,19,.94)); }
+  .empty .empty-mark { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; background: rgba(106,169,255,.12); border: 1px solid rgba(106,169,255,.24); color: #94bfff; margin-bottom: 2px; }
+  .empty .empty-mark svg { width: 15px; height: 15px; }
+  .empty strong { font-size: 11px; color: #eff6ff; }
+  .empty span { max-width: 240px; font-size: 9px; line-height: 1.4; color: #90a3ba; }
+
+  /* ============================================================
+     VARIANT B — Glass HUD + floating dock (full-bleed host with overlaid browser)
+     ============================================================ */
+  .vB {
+    position: relative; height: 100vh; min-height: 680px; overflow: hidden;
+    padding: 16px 16px 84px;
+    background:
+      radial-gradient(ellipse at 12% 6%, rgba(70,112,255,.24), transparent 40%),
+      radial-gradient(ellipse at 88% 90%, rgba(28,188,164,.16), transparent 42%),
+      linear-gradient(135deg, #0b1020 0%, #0a1020 45%, #09101b 100%);
+  }
+  .vB .host-pane, .vB .surfaceB { position: absolute; inset: 16px 16px 84px; }
+  .vB .surfaceB { overflow: hidden; border-radius: 20px; border: 1px solid rgba(255,255,255,.11); background: rgba(8,14,28,.54); box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 30px 80px rgba(0,0,0,.35); backdrop-filter: blur(4px); }
+  .vB .surfaceB::before { content: ""; position: absolute; width: 420px; height: 420px; left: -90px; top: -140px; border-radius: 50%; background: radial-gradient(circle, rgba(106,169,255,.2), transparent 68%); filter: blur(12px); pointer-events: none; }
+  .vB .surfaceB::after { content: ""; position: absolute; width: 340px; height: 340px; right: 14%; bottom: -80px; border-radius: 50%; background: radial-gradient(circle, rgba(69,214,164,.15), transparent 68%); filter: blur(12px); pointer-events: none; }
+  .vB .labelB { position: absolute; z-index: 55; top: 18px; left: 20px; padding: 7px 11px; border-radius: 999px; background: rgba(9,17,31,.5); border: 1px solid rgba(255,255,255,.14); backdrop-filter: blur(12px); font-size: 9px; font-weight: 750; letter-spacing: .12em; color: #b6c8de; }
+  .vB-win .mwin-clip { border-radius: 14px; border: 1px solid rgba(255,255,255,.16); background: rgba(12,21,37,.92); backdrop-filter: blur(12px); box-shadow: 0 22px 44px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.09); }
+  .vB-win.shared { filter: drop-shadow(0 0 22px rgba(var(--owner-rgb), .2)); }
+  .vB-win.private .mwin-clip { border-color: rgba(255,255,255,.1); opacity: .92; }
+  .b-ribbon { position: absolute; z-index: 4; top: -4px; left: 18px; right: 18px; height: 4px; border-radius: 99px; background: linear-gradient(90deg, var(--owner), rgba(var(--owner-rgb), .2)); box-shadow: 0 0 14px rgba(var(--owner-rgb), .75); }
+  .vB-win .pips { position: absolute; z-index: 5; top: -14px; right: 13px; display: flex; gap: 3px; }
+  .fp-B { height: 17px; min-width: 18px; padding: 0 4px; border-radius: 6px; background: rgba(8,14,25,.88); border: 1px solid rgba(var(--crgb), .75); color: var(--c); font-size: 8px; box-shadow: 0 0 12px rgba(var(--crgb), .28); backdrop-filter: blur(6px); }
+  .vB .ptrB .ptr-shape svg { width: 26px; height: 26px; filter: drop-shadow(0 4px 10px rgba(0,0,0,.55)); }
+  .vB .ptrB .ptr-flag { position: absolute; left: 18px; top: 14px; display: flex; align-items: center; gap: 5px; padding: 4px 9px 4px 7px; border-radius: 10px 10px 10px 3px; background: rgba(8,15,28,.84); border: 1px solid rgba(var(--crgb), .8); color: #f5faff; font-size: 10px; font-weight: 700; white-space: nowrap; backdrop-filter: blur(9px); box-shadow: 0 8px 20px rgba(0,0,0,.36), 0 0 14px rgba(var(--crgb), .22); }
+  .vB .ptrB .ptr-flag b { width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+  .vB .ptrB .ptr-glow { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; border-radius: 50%; background: radial-gradient(circle, rgba(var(--crgb), .32), transparent 66%); }
+  .vB .ptrB .ptr-trail { position: absolute; left: -25px; top: 16px; width: 20px; height: 2px; background: linear-gradient(90deg, transparent, var(--c)); opacity: .45; transform: rotate(-20deg); transform-origin: right center; }
+  .hud-b { position: absolute; z-index: 60; top: 16px; left: 50%; transform: translateX(-64%); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .hud-pill-b { display: inline-flex; align-items: center; gap: 8px; padding: 7px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.18); background: rgba(10,19,35,.56); color: #ecf4ff; font-size: 10px; font-weight: 700; backdrop-filter: blur(16px); box-shadow: 0 10px 28px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.11); }
+  .hud-avatars { display: flex; }
+  .hud-avatars .avatar { width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center; background: var(--c); color: #051018; font-size: 7.5px; font-weight: 850; border: 1.5px solid #0d1422; margin-left: -5px; }
+  .hud-avatars .avatar:first-child { margin-left: 0; }
+  .hud-chev { color: #91a7c2; font-size: 9px; }
+  .hud-sheet-b { width: 286px; padding: 12px; border-radius: 15px; border: 1px solid rgba(255,255,255,.15); background: rgba(9,17,31,.72); backdrop-filter: blur(22px); box-shadow: 0 22px 46px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.09); }
+  .hud-sheet-b .eyebrow { margin-bottom: 7px; }
+  .hud-rule-b { height: 1px; background: rgba(255,255,255,.1); margin: 10px 0; }
+  .hud-sheet-b .win-admin-list { margin-top: 0; }
+  .notice-B.host { left: 20px; bottom: 18px; }
+  .guest-wrap-b { position: absolute; z-index: 70; right: 24px; bottom: 92px; width: min(590px, 46vw); }
+  .browserB { overflow: hidden; border-radius: 16px; background: rgba(8,14,26,.84); border: 1px solid rgba(255,255,255,.19); backdrop-filter: blur(22px); box-shadow: 0 28px 70px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.12); }
+  .browser-top-B { height: 33px; padding: 0 12px; background: rgba(8,15,28,.45); border-bottom: 1px solid rgba(255,255,255,.09); }
+  .browserB .browser-url { padding: 4px 9px; border-radius: 999px; background: rgba(255,255,255,.06); flex: 0 1 auto; min-width: 0; max-width: 58%; margin: 0 auto; font-size: 9px; color: #a8bdd5; }
+  .browserB .browser-live { color: #a8bdd5; }
+  .stageB { aspect-ratio: 16 / 9; background: radial-gradient(circle at 22% 15%, rgba(106,169,255,.16), transparent 42%), radial-gradient(circle at 80% 78%, rgba(69,214,164,.13), transparent 44%), linear-gradient(135deg, #0b1222, #0b1521); }
+  .presence-b { position: absolute; z-index: 50; top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 5px; max-width: 60%; }
+  .chip-b { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px 3px 5px; border-radius: 999px; background: rgba(8,15,28,.66); border: 1px solid rgba(var(--crgb), .35); color: #eaf3ff; font-size: 8px; font-weight: 650; backdrop-filter: blur(9px); }
+  .chip-b i { width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+  .chip-b.you { border-color: rgba(var(--crgb), .8); }
+  .chip-b em { font-style: normal; color: #8da4be; font-size: 7px; font-weight: 500; }
+  .dockB { position: absolute; z-index: 58; left: 10px; right: 10px; bottom: 9px; display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 12px; background: rgba(8,15,28,.72); border: 1px solid rgba(255,255,255,.14); backdrop-filter: blur(16px); box-shadow: 0 10px 24px rgba(0,0,0,.3); }
+  .mt-B { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.09); }
+  .mt-B button { padding: 4px 7px; font-size: 8px; }
+  .own-b { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; }
+  .own-chip-b { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 3px 6px; border-radius: 7px; border: 1px solid rgba(255,255,255,.11); background: rgba(255,255,255,.045); color: #d5e4f5; font-size: 8px; font-weight: 600; white-space: nowrap; }
+  .own-chip-b .o-dot { width: 5px; height: 5px; border-radius: 50%; background: #45d6a4; flex: 0 0 auto; }
+  .own-chip-b em { font-style: normal; font-size: 7px; color: #86a0b7; }
+  .own-chip-b.is-shared { border-color: rgba(69,214,164,.4); background: rgba(69,214,164,.12); color: #c4f4e3; }
+  .own-chip-b.is-shared em { color: #6fd3b0; }
+  .own-chip-b .o-name { overflow: hidden; text-overflow: ellipsis; }
+  .apps-btn-b { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border-radius: 8px; border: 1px solid rgba(var(--crgb), .55); background: rgba(var(--crgb), .15); color: #dbfff4; font-size: 8.5px; font-weight: 750; }
+  .apps-btn-b span { display: inline-grid; place-items: center; width: 11px; height: 11px; border-radius: 50%; background: #45d6a4; color: #04120e; font-size: 9px; line-height: 1; }
+  .nav-chip { position: absolute; z-index: 52; top: 42px; left: 50%; transform: translateX(-50%); padding: 4px 9px; border-radius: 999px; background: rgba(8,15,28,.7); border: 1px solid rgba(255,255,255,.14); color: #d6e5f5; font-size: 8px; backdrop-filter: blur(10px); white-space: nowrap; }
+  .app-fan-b { position: absolute; z-index: 66; right: 8px; bottom: 57px; width: 252px; padding: 10px; border-radius: 14px; background: rgba(8,15,28,.84); border: 1px solid rgba(255,255,255,.16); backdrop-filter: blur(20px); box-shadow: 0 18px 44px rgba(0,0,0,.45); }
+  .fan-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
+  .fan-head strong { font-size: 9px; color: #edf6ff; }
+  .fan-head button { width: 18px; height: 18px; border-radius: 6px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.05); color: #b7c9dd; font-size: 11px; line-height: 1; }
+  .fan-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+  .fan-grid .app-tile { flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 7px 4px; font-size: 7.5px; }
+  .fan-note { margin-top: 7px; font-size: 7.5px; color: #7f96b0; text-align: center; }
+  .notice-B.guest { top: 42px; left: 10px; right: 10px; max-width: none; z-index: 70; }
+
+  /* ============================================================
+     VARIANT C — Control bar + task tray
+     ============================================================ */
+  .vC { min-height: 100vh; height: 100vh; display: flex; flex-direction: column; padding-bottom: 78px; background: #070b10; color: #e5edf6; }
+  .room-bar-c { flex: 0 0 auto; min-height: 58px; display: flex; align-items: center; gap: 14px; padding: 8px 16px; background: #0d131c; border-bottom: 1px solid #263140; overflow: hidden; }
+  .bar-brand-c { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding-right: 14px; border-right: 1px solid #273343; }
+  .bar-brand-c strong { font-size: 10px; letter-spacing: .14em; color: #f2f7fd; }
+  .bar-count { font-size: 9px; color: #7e90a5; margin-left: 2px; }
+  .live-led { width: 7px; height: 7px; border-radius: 50%; background: #45d6a4; box-shadow: 0 0 8px rgba(69,214,164,.6); }
+  .bar-people-c { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+  .person-chip-c { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px 4px 4px; border-radius: 6px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.035); font-size: 9px; color: #dbe8f6; white-space: nowrap; }
+  .person-chip-c .avatar { width: 19px; height: 19px; border-radius: 5px; background: var(--c); color: #061018; display: grid; place-items: center; font-size: 7.5px; font-weight: 850; }
+  .person-chip-c em { font-style: normal; color: #8094aa; font-size: 7.5px; }
+  .bar-windows-c { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; overflow-x: auto; padding: 2px 0; scrollbar-width: thin; scrollbar-color: #2b3a4d #0d131c; }
+  .bar-windows-c::-webkit-scrollbar { height: 5px; }
+  .bar-windows-c::-webkit-scrollbar-track { background: #0d131c; }
+  .bar-windows-c::-webkit-scrollbar-thumb { background: #2b3a4d; border-radius: 99px; }
+  .bar-window-c { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 5px 6px 5px 8px; border-radius: 7px; border: 1px solid rgba(255,255,255,.1); background: #0a1018; font-size: 8.5px; }
+  .bar-window-c.private { opacity: .8; }
+  .bar-window-c .bw-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+  .bar-window-c .bw-name { max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e2edf9; font-weight: 650; }
+  .bar-window-c .bw-state { font-size: 7.5px; color: #7f93aa; }
+  .bar-window-c .bw-pips { display: inline-flex; gap: 2px; }
+  .fp-C { width: 14px; height: 14px; border-radius: 3px; background: var(--c); color: #061018; font-size: 7px; border: 1px solid #071018; }
+  .bar-window-c .mini-btn { padding: 3px 5px; font-size: 7.5px; }
+  .vC-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(0, .98fr); gap: 14px; padding: 14px 16px 10px; }
+  .vC .host-pane { min-height: 0; }
+  .vC .surfaceC { position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: 6px; border: 1px solid #263445; background: #080d14; }
+  .vC .surfaceC::before { content: ""; position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px); background-size: 28px 28px; }
+  .vC .surfaceC::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 24px; background: linear-gradient(#080d14, transparent); pointer-events: none; }
+  .vC .watermarkC { position: absolute; z-index: 55; left: 12px; top: 10px; font-size: 8px; font-weight: 750; letter-spacing: .14em; color: #6e829a; }
+  .vC-win .mwin-clip { border-radius: 4px; border: 1px solid #334255; background: #0d141e; box-shadow: 0 10px 22px rgba(0,0,0,.36); }
+  .vC-win.shared .mwin-clip { border-color: rgba(var(--owner-rgb), .64); }
+  .vC-win .titlebar { flex-basis: 28px; padding-top: 4px; background: #121c29; }
+  .vC-win .c-ribbon { position: absolute; z-index: 4; top: -1px; left: -1px; right: -1px; height: 5px; border-radius: 4px 4px 0 0; background: var(--owner); box-shadow: 0 0 10px rgba(var(--owner-rgb), .3); }
+  .vC-win .pips { position: absolute; z-index: 5; top: -11px; right: 8px; display: flex; gap: 2px; }
+  .vC-win.private .mwin-clip { opacity: .9; }
+  .vC .ptrC .ptr-shape svg { width: 21px; height: 21px; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
+  .vC .ptrC .ptr-ring { position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; border-radius: 50%; border: 1.5px solid var(--c); box-shadow: 0 0 0 3px rgba(var(--crgb), .16); }
+  .vC .ptrC .ptr-key { position: absolute; left: 12px; top: 13px; width: 17px; height: 17px; border-radius: 50%; background: var(--c); color: #061018; border: 1px solid #071018; display: grid; place-items: center; font-size: 8px; font-weight: 900; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+  .notice-C.host { left: 14px; bottom: 14px; }
+  .notice-C.guest { top: 12px; left: 50%; transform: translateX(-50%); max-width: 270px; z-index: 75; }
+  .browserC { align-self: center; width: 100%; overflow: hidden; border-radius: 10px; border: 1px solid #2a394c; background: #0c131d; box-shadow: 0 18px 38px rgba(0,0,0,.42); }
+  .browser-top-C { height: 32px; padding: 0 10px; background: #111b28; border-bottom: 1px solid #263343; }
+  .browserC .browser-url { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8.5px; }
+  .browserC .browser-live { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; color: #9cd8c5; }
+  .guest-page-c { display: flex; flex-direction: column; }
+  .stageC { aspect-ratio: 16 / 9; background: radial-gradient(circle at 22% 15%, rgba(106,169,255,.13), transparent 42%), #080d14; }
+  .legend-c { position: absolute; z-index: 50; left: 9px; top: 9px; display: flex; flex-wrap: wrap; gap: 4px; max-width: 70%; }
+  .legend-c .chip-b { border-radius: 3px; background: rgba(8,14,24,.76); border-color: rgba(255,255,255,.12); padding: 3px 6px 3px 4px; font-size: 8px; }
+  .tray-c { display: flex; align-items: center; gap: 10px; padding: 9px 10px; background: #0f1823; border-top: 1px solid #263343; flex-wrap: wrap; }
+  .tray-mode-c { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+  .tray-c .mode-toggle { background: #0a1119; border-color: #2a384b; border-radius: 5px; }
+  .tray-c .mode-toggle button { border-radius: 3px; font-size: 8px; padding: 5px 8px; }
+  .tray-hint-c { font-size: 8px; color: #8094aa; max-width: 132px; line-height: 1.3; }
+  .tray-own-c { flex: 1; min-width: 150px; display: flex; flex-direction: column; gap: 4px; padding-left: 10px; border-left: 1px solid #263343; }
+  .tray-own-list { display: flex; flex-wrap: wrap; gap: 4px; }
+  .own-chip-c { display: inline-flex; align-items: center; gap: 4px; padding: 3px 5px; border-radius: 4px; border: 1px solid #2c3c51; background: #0a1119; color: #d4e3f2; font-size: 8px; }
+  .own-chip-c .o-dot { width: 5px; height: 5px; border-radius: 50%; background: #45d6a4; }
+  .own-chip-c button { border: 0; background: transparent; color: #8fd8c1; padding: 0; font-size: 7.5px; font-weight: 750; text-decoration: underline; text-underline-offset: 2px; }
+  .own-chip-c.is-shared { border-color: rgba(69,214,164,.35); }
+  .tray-apps-c { flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; border-radius: 5px; border: 1px solid rgba(69,214,164,.45); background: rgba(69,214,164,.12); color: #c7f4e7; font-size: 8.5px; font-weight: 750; }
+  .tray-apps-c span { font-size: 7.5px; color: #83cfb8; }
+  .launcher-sheet-c { position: absolute; z-index: 68; inset: 0; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(5,10,17,.58); backdrop-filter: blur(5px); }
+  .sheet-c { width: min(280px, 100%); padding: 12px; border-radius: 8px; border: 1px solid #33465e; background: #101a27; box-shadow: 0 18px 40px rgba(0,0,0,.5); }
+  .sheet-head-c { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 9px; gap: 8px; }
+  .sheet-head-c strong { display: block; font-size: 10px; color: #edf5ff; }
+  .sheet-head-c span { display: block; margin-top: 2px; font-size: 8px; color: #7d91a8; }
+  .sheet-head-c button { width: 20px; height: 20px; border-radius: 4px; border: 1px solid #34445a; background: #0b131d; color: #adbfd3; font-size: 12px; line-height: 1; }
+  .sheet-grid-c { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .sheet-grid-c .app-tile { border-radius: 5px; border-color: #2a3a4f; background: #0b131d; padding: 7px; font-size: 8.5px; }
+  .sheet-foot-c { margin-top: 8px; font-size: 7.5px; color: #72869c; }
+
+  /* ============================================================
+     Prototype switcher (deliberately not part of product design)
+     ============================================================ */
+  .proto-bar {
+    position: fixed; z-index: 9999; left: 50%; bottom: 14px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 9px; max-width: calc(100vw - 20px);
+    padding: 7px 10px; border-radius: 13px; border: 2px solid #171717; background: #f4f0e4; color: #151515;
+    box-shadow: 0 8px 26px rgba(0,0,0,.45); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px;
+  }
+  .proto-bar button.arrow { width: 27px; height: 27px; border: 1.5px solid #171717; border-radius: 8px; background: #fffdf6; color: #151515; font-size: 14px; line-height: 1; font-weight: 700; }
+  .proto-bar button.arrow:hover { background: #ffe68a; }
+  .proto-title { min-width: 174px; line-height: 1.15; }
+  .proto-kicker { display: block; font-size: 8px; letter-spacing: .09em; color: #716b5e; text-transform: uppercase; }
+  .proto-title strong { display: block; margin-top: 2px; font-size: 11px; white-space: nowrap; }
+  .proto-sep { width: 1px; height: 24px; background: #cfc8b8; }
+  .proto-scenario { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 8px; letter-spacing: .08em; text-transform: uppercase; color: #716b5e; }
+  .proto-scenario select { border: 1.5px solid #171717; border-radius: 7px; background: #fffdf6; color: #151515; padding: 4px 6px; font-size: 10px; text-transform: none; letter-spacing: 0; font-family: inherit; }
+  .proto-keys { font-size: 8px; color: #716b5e; white-space: nowrap; }
+  @media (max-width: 980px) {
+    .vA { grid-template-columns: 1fr; height: auto; min-height: 100vh; }
+    .vA .host-pane { height: 440px; }
+    .vB { height: auto; min-height: 100vh; overflow: visible; padding-bottom: 96px; }
+    .vB .host-pane, .vB .surfaceB { position: relative; inset: auto; height: 440px; }
+    .vB .guest-wrap-b { position: relative; right: auto; bottom: auto; width: 100%; margin-top: 14px; }
+    .vC { height: auto; min-height: 100vh; }
+    .vC-main { grid-template-columns: 1fr; }
+    .vC .host-pane { height: 350px; }
+    .room-bar-c { flex-wrap: wrap; row-gap: 7px; overflow: visible; }
+    .bar-windows-c { flex-basis: 100%; flex-wrap: wrap; overflow: visible; }
+    .proto-keys { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="proto-bar" role="group" aria-label="Prototype variant switcher">
+  <button type="button" class="arrow" id="prevVariant" aria-label="Previous variant">←</button>
+  <div class="proto-title">
+    <span class="proto-kicker">Prototype · variant</span>
+    <strong id="variantLabel">A · Split canvas + side rail</strong>
+  </div>
+  <button type="button" class="arrow" id="nextVariant" aria-label="Next variant">→</button>
+  <span class="proto-sep"></span>
+  <label class="proto-scenario" for="scenarioSelect">Scenario
+    <select id="scenarioSelect">
+      <option value="live">Live · 3 in room</option>
+      <option value="empty">Empty · nothing shared</option>
+      <option value="revoked">Revoked · host unshared</option>
+      <option value="disconnected">Disconnected · Kai left</option>
+      <option value="appClosed">Guest app closed</option>
+    </select>
+  </label>
+  <span class="proto-keys">← → cycles variants</span>
+</div>
+<script>
+(() => {
+  "use strict";
+
+  const VARIANTS = {
+    A: { name: "Split canvas + side rail", label: "A · Split canvas + side rail" },
+    B: { name: "Glass HUD + floating dock", label: "B · Glass HUD + floating dock" },
+    C: { name: "Control bar + task tray", label: "C · Control bar + task tray" }
+  };
+  const ORDER = ["A", "B", "C"];
+
+  const PEOPLE = {
+    maya: { name: "Maya", role: "Host", color: "#6aa9ff", rgb: "106,169,255", initials: "M" },
+    alex: { name: "Alex", role: "Guest", color: "#45d6a4", rgb: "69,214,164", initials: "A" },
+    kai:  { name: "Kai",  role: "Guest", color: "#ffb454", rgb: "255,180,84", initials: "K" }
+  };
+
+  const APPS = {
+    editor:  { name: "Text Editor",  short: "TE", tint: "#6aa9ff", title: "Ideas.md — Text Editor" },
+    sheets:  { name: "Sheets",       short: "SH", tint: "#45d6a4", title: "New sheet — Sheets" },
+    files:   { name: "Files",        short: "FI", tint: "#ffb454", title: "Home — Files" },
+    images:  { name: "Image Viewer", short: "IM", tint: "#c99cff", title: "Screenshot — Image Viewer" },
+    calc:    { name: "Calculator",   short: "CA", tint: "#ff7f96", title: "Calculator" },
+    maps:    { name: "Maps",         short: "MP", tint: "#5ad7e8", title: "Directions — Maps" }
+  };
+  const APP_ORDER = ["editor", "sheets", "files", "images", "calc", "maps"];
+
+  const BASE_POINTERS = {
+    maya: { window: "editor", u: 0.31, v: 0.58, shape: "ibeam" },
+    alex: { window: "editor", u: 0.57, v: 0.35, shape: "arrow" },
+    kai:  { window: "chart",  u: 0.67, v: 0.44, shape: "hand" }
+  };
+
+  function baseWindows() {
+    return {
+      editor: {
+        id: "editor", owner: "maya", title: "Roadmap.md", appId: "editor", shared: true,
+        rect: { x: 4, y: 11, w: 52, h: 64 }, z: 1, focused: ["maya", "alex"], content: "editor"
+      },
+      chart: {
+        id: "chart", owner: "alex", title: "Budget.chart", appId: "sheets", shared: true,
+        rect: { x: 41, y: 44, w: 49, h: 47 }, z: 2, focused: [], content: "chart"
+      },
+      passwords: {
+        id: "passwords", owner: "maya", title: "Passwords", appId: "vault", shared: false,
+        rect: { x: 65, y: 16, w: 30, h: 38 }, z: 3, focused: [], content: "vault"
+      },
+      kaiNotes: {
+        id: "kaiNotes", owner: "kai", title: "Notes", appId: "editor", shared: false,
+        rect: { x: 14, y: 52, w: 34, h: 34 }, z: 2, focused: [], content: "note"
+      }
+    };
+  }
+
+  function freshState(scenario, variant) {
+    const windows = baseWindows();
+    const s = {
+      scenario: scenario || "live",
+      variant: variant || "A",
+      active: ["maya", "alex", "kai"],
+      windows,
+      mode: "interact",
+      launcherOpen: false,
+      hostPanelOpen: false,
+      notice: null,
+      newCount: 0
+    };
+    if (s.scenario === "empty") {
+      s.active = ["maya", "alex"];
+      s.windows.editor.shared = false;
+      s.windows.editor.focused = ["maya"];
+      delete s.windows.chart;
+      delete s.windows.kaiNotes;
+    } else if (s.scenario === "revoked") {
+      s.windows.editor.shared = false;
+      s.windows.editor.focused = ["maya"];
+      s.notice = { host: "Roadmap.md is private again.", guest: "Maya made Roadmap.md private." };
+    } else if (s.scenario === "disconnected") {
+      s.active = ["maya", "alex"];
+      delete s.windows.kaiNotes;
+      s.notice = { host: "Kai disconnected — their apps and windows closed.", guest: "Kai disconnected." };
+    } else if (s.scenario === "appClosed") {
+      delete s.windows.chart;
+      s.notice = { host: "Alex's Sheets app closed.", guest: "Your Sheets app closed." };
+    }
+    return s;
+  }
+
+  function initialState() {
+    const params = new URLSearchParams(location.search);
+    const v = (params.get("variant") || "A").toUpperCase();
+    const variant = VARIANTS[v] ? v : "A";
+    const sc = params.get("scenario") || "live";
+    const scenario = ["live", "empty", "revoked", "disconnected", "appClosed"].includes(sc) ? sc : "live";
+    return freshState(scenario, variant);
+  }
+
+  let state = initialState();
+  const app = document.getElementById("app");
+  const selectEl = document.getElementById("scenarioSelect");
+  const variantLabelEl = document.getElementById("variantLabel");
+
+  function isVisible(w, viewer) { return w.owner === viewer || w.shared; }
+  function visibleWindows(viewer) {
+    return Object.values(state.windows)
+      .filter(w => isVisible(w, viewer))
+      .sort((a, b) => (a.z - b.z) || a.id.localeCompare(b.id));
+  }
+  function appMeta(w) { return APPS[w.appId] || { name: "Vault", short: "V", tint: "#ff7f96" }; }
+  function pStyle(pid) { const p = PEOPLE[pid]; return `--c:${p.color};--crgb:${p.rgb};`; }
+  function ownerStyle(pid) { const p = PEOPLE[pid]; return `--owner:${p.color};--owner-rgb:${p.rgb};`; }
+
+  function lockSvg() {
+    return `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="5.2" width="7" height="5.1" rx="1.1"/><path d="M4.1 5.2V3.9a1.9 1.9 0 0 1 3.8 0v1.3"/></svg>`;
+  }
+  function globeSvg() {
+    return `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><circle cx="6" cy="6" r="4.4"/><path d="M1.8 6h8.4M6 1.6c2.4 2.5 2.4 6.3 0 8.8M6 1.6c-2.4 2.5-2.4 6.3 0 8.8"/></svg>`;
+  }
+
+  function contentMarkup(w) {
+    if (w.content === "editor") {
+      return `<div class="mock-body editor-body">
+        <div class="ed-rail"><span class="ed-file on"></span><span class="ed-file short"></span><span class="ed-file"></span><span class="ed-file short"></span><span class="ed-file"></span><span class="ed-file short"></span></div>
+        <div class="ed-doc">
+          <div class="ed-kicker">Launch note</div>
+          <div class="ed-title">Working together in one window</div>
+          <div class="ed-line w92"></div>
+          <div class="ed-line w80"></div>
+          <p class="ed-para">Both pointers stay live. Each person keeps their own seat, modifiers, and focus.<span class="ed-caret"></span></p>
+          <div class="ed-callout"><span class="ed-check">✓</span> Draft shared with room</div>
+          <div class="ed-line w86"></div>
+          <div class="ed-line w64"></div>
+          <div class="ed-code"><span></span><span></span><span></span></div>
+        </div>
+      </div>`;
+    }
+    if (w.content === "chart") {
+      return `<div class="mock-body chart-body">
+        <div class="chart-head"><div><div class="mini-kicker">Sheet</div><strong>Q4 budget</strong></div><span class="chart-chip">Shared live</span></div>
+        <div class="chart-plot">
+          <div class="chart-y"><i></i><i></i><i></i><i></i></div>
+          <div class="chart-bars">
+            ${[[38,26],[56,35],[68,46],[84,50],[62,53],[78,60]].map(([a,b]) => `<div class="chart-col"><i style="height:${a}%"></i><i class="alt" style="height:${b}%"></i></div>`).join("")}
+          </div>
+        </div>
+        <div class="chart-legend"><span><i></i>Planned</span><span><i class="muted"></i>Actual</span></div>
+      </div>`;
+    }
+    if (w.content === "vault") {
+      return `<div class="mock-body vault-body">
+        <div class="vault-head"><div class="vault-lock">${lockSvg()}</div><div><strong>Vault</strong><span>Private window · only you</span></div></div>
+        <div class="vault-row"><span class="vdot" style="background:#6aa9ff"></span><span>Work email</span><em>••••••••</em></div>
+        <div class="vault-row"><span class="vdot" style="background:#45d6a4"></span><span>Bank</span><em>••••••••</em></div>
+        <div class="vault-row"><span class="vdot" style="background:#ffb454"></span><span>Home wifi</span><em>••••••••</em></div>
+        <div class="vault-note">Not visible to the room</div>
+      </div>`;
+    }
+    if (w.content === "note") {
+      return `<div class="mock-body note-body">
+        <div class="note-kicker">Note</div>
+        <div class="note-title">${w.owner === "alex" ? "Ideas for next session" : "Notes"}</div>
+        <div class="note-line w88"></div><div class="note-line w80"></div><div class="note-line w65"></div>
+        <div class="note-tags"><span></span><span></span></div>
+      </div>`;
+    }
+    const app = appMeta(w);
+    return `<div class="mock-body generic-body">
+      <div class="generic-icon" style="--tint:${app.tint}">${app.short}</div>
+      <strong>${w.title}</strong>
+      <div class="note-line w80"></div><div class="note-line w65"></div>
+      <div class="generic-rows"><span></span><span></span><span></span></div>
+    </div>`;
+  }
+
+  function focusPips(w, variant) {
+    const focused = w.focused.filter(pid => w.owner === pid || w.shared);
+    if (!focused.length) return "";
+    return focused.map(pid => {
+      const p = PEOPLE[pid];
+      return `<span class="focus-pip fp-${variant}" style="${pStyle(pid)}" title="${p.name} has keyboard focus">${p.initials}</span>`;
+    }).join("");
+  }
+
+  function windowMarkup(w, viewer, variant) {
+    const owner = PEOPLE[w.owner];
+    const app = appMeta(w);
+    const pips = focusPips(w, variant);
+    let chrome = "";
+    if (variant === "A") {
+      chrome = pips ? `<span class="pips">${pips}</span>` : "";
+    } else if (variant === "B") {
+      chrome = `${w.shared ? `<span class="b-ribbon"></span>` : ""}${pips ? `<span class="pips">${pips}</span>` : ""}`;
+    } else {
+      chrome = `${w.shared ? `<span class="c-ribbon"></span>` : ""}${pips ? `<span class="pips">${pips}</span>` : ""}`;
+    }
+    return `<div class="mwin v${variant}-win ${w.shared ? "shared" : "private"} ${w.owner === viewer ? "owned" : ""}"
+      style="left:${w.rect.x}%;top:${w.rect.y}%;width:${w.rect.w}%;height:${w.rect.h}%;z-index:${w.z};${ownerStyle(w.owner)}"
+      data-window="${w.id}" data-shared="${w.shared}" title="${w.shared ? `Shared with the room · owned by ${owner.name}` : `Private · owned by ${owner.name}`}">
+      ${chrome}
+      <div class="mwin-clip">
+        <div class="titlebar">
+          <span class="traffic"><i></i><i></i><i></i></span>
+          <span class="win-app" style="--tint:${app.tint}">${app.short}</span>
+          <span class="win-title">${w.title}</span>
+          ${w.shared ? "" : `<span class="win-private">${lockSvg()}<span>Private</span></span>`}
+        </div>
+        <div class="win-content">${contentMarkup(w)}</div>
+      </div>
+    </div>`;
+  }
+
+  function windowsMarkup(viewer, variant) {
+    return visibleWindows(viewer).map(w => windowMarkup(w, viewer, variant)).join("");
+  }
+
+  function cursorSvg(shape, color) {
+    if (shape === "ibeam") {
+      return `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+        <path d="M8 3H16M12 3V21M8 21H16" fill="none" stroke="#061018" stroke-width="5.2" stroke-linecap="round"/>
+        <path d="M8 3H16M12 3V21M8 21H16" fill="none" stroke="${color}" stroke-width="2.6" stroke-linecap="round"/>
+      </svg>`;
+    }
+    if (shape === "hand") {
+      return `<svg viewBox="0 0 24 26" width="24" height="26" aria-hidden="true">
+        <path d="M7.5 12V5.8a1.6 1.6 0 0 1 3.2 0V11m0-.6V4.4a1.6 1.6 0 0 1 3.2 0V10.5m0-.5V5.6a1.6 1.6 0 0 1 3.2 0V12m0-.8V8a1.6 1.6 0 0 1 3.2 0v6.2c0 4.2-2.4 7.2-6.2 7.2-3 0-4.7-1.5-6.2-4.1l-2.3-4a1.7 1.7 0 0 1 2.8-1.9L7.5 13Z" fill="${color}" stroke="#061018" stroke-width="1.7" stroke-linejoin="round"/>
+      </svg>`;
+    }
+    return `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+      <path d="M4 2.4L4 20.2L9.1 15.4L12.1 22L15.2 20.6L12.2 14.2L19 14.1Z" fill="none" stroke="#f5fbff" stroke-width="4.2" stroke-linejoin="round"/>
+      <path d="M4 2.4L4 20.2L9.1 15.4L12.1 22L15.2 20.6L12.2 14.2L19 14.1Z" fill="${color}" stroke="#061018" stroke-width="1.6" stroke-linejoin="round"/>
+    </svg>`;
+  }
+
+  function cursorMarkup(viewer, variant) {
+    let out = "";
+    for (const pid of ["maya", "alex", "kai"]) {
+      if (!state.active.includes(pid)) continue;
+      const ptr = BASE_POINTERS[pid];
+      const w = state.windows[ptr.window];
+      if (!w || !isVisible(w, pid)) continue;
+      const own = pid === viewer;
+      if (!own && !isVisible(w, viewer)) continue;
+      const p = PEOPLE[pid];
+      const x = w.rect.x + ptr.u * w.rect.w;
+      const y = w.rect.y + ptr.v * w.rect.h;
+      const svg = cursorSvg(ptr.shape, p.color);
+      const label = own ? `${p.name} · you` : p.name;
+      const base = `class="ptr ptr${variant} ${own ? "own" : "ghost"}" style="left:${x}%;top:${y}%;${pStyle(pid)}" data-shape="${ptr.shape}" role="img" aria-label="${label}'s pointer" title="${label}"`;
+      if (variant === "A") {
+        out += `<div ${base}>${own ? "" : `<span class="ptr-pulse"></span>`}<span class="ptr-shape">${svg}</span><span class="ptr-label">${label}</span></div>`;
+      } else if (variant === "B") {
+        out += `<div ${base}>${own ? "" : `<span class="ptr-glow"></span><span class="ptr-trail"></span>`}<span class="ptr-shape">${svg}</span><span class="ptr-flag"><b></b>${label}</span></div>`;
+      } else {
+        out += `<div ${base}><span class="ptr-ring"></span><span class="ptr-shape">${svg}</span><span class="ptr-key">${p.initials}</span></div>`;
+      }
+    }
+    return out;
+  }
+
+  function noticeMarkup(role, variant) {
+    if (!state.notice) return "";
+    const text = state.notice[role];
+    if (!text) return "";
+    return `<div class="notice notice-${variant} ${role}" role="status"><span class="n-dot"></span><span>${text}</span><button type="button" data-action="dismiss-notice" aria-label="Dismiss notice">×</button></div>`;
+  }
+
+  function participantRows(viewer, variant) {
+    return state.active.map(pid => {
+      const p = PEOPLE[pid];
+      const focused = Object.values(state.windows).find(w => w.focused.includes(pid) && isVisible(w, viewer) && (w.owner === pid || w.shared));
+      return `<div class="person" style="${pStyle(pid)}">
+        <span class="avatar">${p.initials}</span>
+        <div class="p-text"><strong>${p.name}${pid === viewer ? " (you)" : ""}</strong><span>${p.role}${focused ? ` · in ${focused.title}` : ""}</span></div>
+        <span class="online-dot" title="Connected"></span>
+      </div>`;
+    }).join("");
+  }
+
+  function adminWindowRows(variant) {
+    const list = visibleWindows("maya");
+    if (!list.length) return `<div class="rail-empty">No windows visible</div>`;
+    return list.map(w => {
+      const owner = PEOPLE[w.owner];
+      const stateText = w.shared ? (w.owner === "maya" ? "Shared · yours" : `Shared · ${owner.name}'s`) : "Private · yours";
+      let actions = "";
+      if (w.shared) {
+        actions += `<button type="button" class="mini-btn" data-action="toggle-share" data-actor="host" data-window="${w.id}">Revoke</button>`;
+      } else if (w.owner === "maya") {
+        actions += `<button type="button" class="mini-btn" data-action="toggle-share" data-actor="host" data-window="${w.id}">Share</button>`;
+      }
+      if (w.shared && w.owner !== "maya") {
+        actions += `<button type="button" class="mini-btn danger" data-action="stop-app" data-window="${w.id}">Stop app</button>`;
+      }
+      return `<div class="win-admin-row" style="${pStyle(w.owner)}">
+        <div class="war-top"><span class="war-dot" style="background:${owner.color}"></span><span class="war-name">${w.title}</span><span class="war-state">${stateText}</span></div>
+        <div class="war-actions">${actions}</div>
+      </div>`;
+    }).join("");
+  }
+
+  function appTile(appId, variant) {
+    const a = APPS[appId];
+    return `<button type="button" class="app-tile app-tile-${variant}" data-action="launch-app" data-app="${appId}" title="Launch ${a.name}">
+      <span class="app-ic" style="--tint:${a.tint}">${a.short}</span><span class="app-name">${a.name}</span>
+    </button>`;
+  }
+
+  function appGrid(variant, order = APP_ORDER) {
+    return order.map(id => appTile(id, variant)).join("");
+  }
+
+  function ownWindows() {
+    return Object.values(state.windows).filter(w => w.owner === "alex").sort((a, b) => (a.z - b.z) || a.id.localeCompare(b.id));
+  }
+
+  function ownRowsA() {
+    const ws = ownWindows();
+    if (!ws.length) return `<div class="rail-empty">No windows open</div>`;
+    return ws.map(w => `<div class="own-row" style="${pStyle("alex")}">
+      <span class="o-dot"></span><span class="o-name" title="${w.title}">${w.title}</span>
+      <button type="button" class="pill-btn ${w.shared ? "is-shared" : ""}" data-action="toggle-share" data-actor="guest" data-window="${w.id}" title="${w.shared ? "Make this window private" : "Share this window with the room"}" aria-pressed="${w.shared}">${w.shared ? "Shared" : "Share"}</button>
+    </div>`).join("");
+  }
+
+  function ownChipsB() {
+    const ws = ownWindows();
+    if (!ws.length) return `<span class="tray-empty">No windows open</span>`;
+    return ws.map(w => `<button type="button" class="own-chip-b ${w.shared ? "is-shared" : ""}" style="${pStyle("alex")}" data-action="toggle-share" data-actor="guest" data-window="${w.id}" title="${w.shared ? "Make this window private" : "Share this window with the room"}" aria-pressed="${w.shared}">
+      <span class="o-dot"></span><span class="o-name">${w.title}</span><em>${w.shared ? "Shared" : "Private"}</em>
+    </button>`).join("");
+  }
+
+  function ownChipsC() {
+    const ws = ownWindows();
+    if (!ws.length) return `<span class="tray-empty">No windows open</span>`;
+    return ws.map(w => `<span class="own-chip-c ${w.shared ? "is-shared" : ""}" style="${pStyle("alex")}">
+      <span class="o-dot"></span><span>${w.title}</span>
+      <button type="button" data-action="toggle-share" data-actor="guest" data-window="${w.id}" aria-pressed="${w.shared}">${w.shared ? "Shared · make private" : "Private · share"}</button>
+    </span>`).join("");
+  }
+
+  function participantChip(pid, viewer, variant) {
+    const p = PEOPLE[pid];
+    return `<span class="chip-b ${pid === viewer ? "you" : ""}" style="${pStyle(pid)}" title="${p.name} · ${p.role}${pid === viewer ? " (you)" : ""}">
+      <i></i>${p.name}${pid === viewer ? " · you" : ""}<em>${p.role}</em>
+    </span>`;
+  }
+
+  function modeToggle(variant) {
+    const b = (mode, label) => `<button type="button" class="${state.mode === mode ? "on" : ""}" data-action="mode" data-mode="${mode}" aria-pressed="${state.mode === mode}">${label}</button>`;
+    return `<div class="mode-toggle mt-${variant}" role="group" aria-label="Pointer mode">${b("interact", "Interact")}${b("navigate", "Navigate")}</div>`;
+  }
+  function modeHint() {
+    return state.mode === "interact"
+      ? "Clicks & typing go to the window"
+      : "Drag moves windows · wheel zooms";
+  }
+
+  function emptyGuest(variant) {
+    if (visibleWindows("alex").length) return "";
+    return `<div class="empty empty-${variant}">
+      <div class="empty-mark">${globeSvg()}</div>
+      <strong>Nothing shared with you yet</strong>
+      <span>Maya has not shared a window with the room. Open an app from the launcher to start your own private window.</span>
+    </div>`;
+  }
+
+  function browserChrome(variant) {
+    return `<div class="browser-top browser-top-${variant}">
+      <span class="browser-dots"><i></i><i></i><i></i></span>
+      <span class="browser-url">${globeSvg()}desk.local:3000/collab</span>
+      <span class="browser-live"><i></i>Alex · 1280×720 · 60 fps</span>
+    </div>`;
+  }
+
+  /* ---------- Variant A pieces ---------- */
+  function adminPanelA() {
+    if (!state.hostPanelOpen) {
+      return `<button type="button" class="host-room-pill" data-action="toggle-host-panel" aria-expanded="false">Room · ${state.active.length}<span>+</span></button>`;
+    }
+    return `<aside class="host-panel-a" aria-label="Host room controls">
+      <header>
+        <div><div class="eyebrow">Room</div><strong>${state.active.length} connected</strong></div>
+        <button type="button" class="panel-collapse" data-action="toggle-host-panel" aria-label="Collapse room panel">−</button>
+      </header>
+      <div class="people-list">${participantRows("maya", "A")}</div>
+      <div class="panel-rule"></div>
+      <div class="eyebrow">Windows</div>
+      <div class="win-admin-list">${adminWindowRows("A")}</div>
+    </aside>`;
+  }
+
+  function variantA() {
+    const rail = `
+      <aside class="guest-rail-a">
+        <div class="me-card"><span class="avatar">A</span><div><strong>Alex</strong><span>Guest · you</span></div></div>
+        <section class="rail-section"><div class="eyebrow">In this room</div><div class="rail-people">${
+          state.active.map(pid => {
+            const p = PEOPLE[pid];
+            return `<div class="rail-person" style="${pStyle(pid)}"><span class="r-dot"></span><span>${p.name}${pid === "alex" ? " · you" : ""}</span><span class="r-role">${p.role}</span></div>`;
+          }).join("")
+        }</div></section>
+        <section class="rail-section"><div class="eyebrow">Your windows</div>${ownRowsA()}</section>
+        <section class="rail-section"><div class="eyebrow">Launch app</div><div class="app-grid">${appGrid("A")}</div><div class="rail-foot">Curated by the host. Apps open privately for you until you share them.</div></section>
+        <div class="rail-note">Your pointer is only mirrored to others while it is over content shared with them.</div>
+      </aside>`;
+    return `<section class="vA">
+      <div class="host-pane paneA">
+        <div class="surfaceA">
+          <div class="pane-labelA"><b>Host local display</b> · Maya</div>
+          ${windowsMarkup("maya", "A")}
+          ${cursorMarkup("maya", "A")}
+          ${adminPanelA()}
+          ${noticeMarkup("host", "A")}
+        </div>
+      </div>
+      <div class="guest-col-a">
+        <div class="browser browserA">
+          ${browserChrome("A")}
+          <div class="guest-page-a">
+            <div class="guest-main-a">
+              <div class="stage stage-a">
+                ${windowsMarkup("alex", "A")}
+                ${cursorMarkup("alex", "A")}
+                ${emptyGuest("A")}
+                ${noticeMarkup("guest", "A")}
+              </div>
+              <div class="guest-modebar-a">${modeToggle("A")}<span class="mode-hint">${modeHint()}</span></div>
+            </div>
+            ${rail}
+          </div>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  /* ---------- Variant B pieces ---------- */
+  function hostHudB() {
+    const avatars = state.active.map(pid => `<span class="avatar" style="${pStyle(pid)}">${PEOPLE[pid].initials}</span>`).join("");
+    const pill = `<button type="button" class="hud-pill-b" data-action="toggle-host-panel" aria-expanded="${state.hostPanelOpen}" title="Room admin">
+      <span class="hud-avatars">${avatars}</span><span>Room · ${state.active.length}</span><span class="hud-chev">${state.hostPanelOpen ? "▴" : "▾"}</span>
+    </button>`;
+    if (!state.hostPanelOpen) return `<div class="hud-b">${pill}</div>`;
+    return `<div class="hud-b">
+      ${pill}
+      <div class="hud-sheet-b" aria-label="Host room controls">
+        <div class="eyebrow">People</div>
+        <div class="glass-people">${participantRows("maya", "B")}</div>
+        <div class="hud-rule-b"></div>
+        <div class="eyebrow">Windows</div>
+        <div class="win-admin-list">${adminWindowRows("B")}</div>
+      </div>
+    </div>`;
+  }
+
+  function appFanB() {
+    return `<div class="app-fan-b" aria-label="Launch an app">
+      <div class="fan-head"><strong>Launch an app</strong><button type="button" data-action="toggle-launcher" aria-label="Close app launcher">×</button></div>
+      <div class="fan-grid">${appGrid("B")}</div>
+      <div class="fan-note">Allowlist curated by Maya</div>
+    </div>`;
+  }
+
+  function variantB() {
+    return `<section class="vB">
+      <div class="host-pane paneB">
+        <div class="surfaceB">
+          <div class="labelB">HOST · MAYA</div>
+          ${windowsMarkup("maya", "B")}
+          ${cursorMarkup("maya", "B")}
+          ${hostHudB()}
+          ${noticeMarkup("host", "B")}
+        </div>
+      </div>
+      <div class="guest-wrap-b">
+        <div class="browser browserB">
+          ${browserChrome("B")}
+          <div class="stage stageB">
+            ${windowsMarkup("alex", "B")}
+            ${cursorMarkup("alex", "B")}
+            <div class="presence-b">${state.active.map(pid => participantChip(pid, "alex", "B")).join("")}</div>
+            ${emptyGuest("B")}
+            ${noticeMarkup("guest", "B")}
+            ${state.mode === "navigate" ? `<div class="nav-chip nav-b">Navigate · drag moves windows · wheel zooms</div>` : ""}
+            <div class="dockB">
+              ${modeToggle("B")}
+              <div class="own-b">${ownChipsB()}</div>
+              <button type="button" class="apps-btn-b" data-action="toggle-launcher" aria-expanded="${state.launcherOpen}">Apps <span>+</span></button>
+            </div>
+            ${state.launcherOpen ? appFanB() : ""}
+          </div>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  /* ---------- Variant C pieces ---------- */
+  function roomBarC() {
+    const people = state.active.map(pid => {
+      const p = PEOPLE[pid];
+      return `<span class="person-chip-c" style="${pStyle(pid)}" title="${p.name} · ${p.role}"><span class="avatar">${p.initials}</span>${p.name}${pid === "maya" ? " · host" : ""}</span>`;
+    }).join("");
+    const windows = visibleWindows("maya").map(w => {
+      const owner = PEOPLE[w.owner];
+      const pips = focusPips(w, "C");
+      let actions = "";
+      if (w.shared) actions += `<button type="button" class="mini-btn" data-action="toggle-share" data-actor="host" data-window="${w.id}">Revoke</button>`;
+      else if (w.owner === "maya") actions += `<button type="button" class="mini-btn" data-action="toggle-share" data-actor="host" data-window="${w.id}">Share</button>`;
+      if (w.shared && w.owner !== "maya") actions += `<button type="button" class="mini-btn danger" data-action="stop-app" data-window="${w.id}">Stop app</button>`;
+      return `<span class="bar-window-c ${w.shared ? "shared" : "private"}" style="${pStyle(w.owner)}">
+        <span class="bw-dot" style="background:${owner.color}"></span>
+        <span class="bw-name" title="${w.title}">${w.title}</span>
+        <span class="bw-state">${w.shared ? "shared" : "private"}</span>
+        ${pips ? `<span class="bw-pips">${pips}</span>` : ""}
+        ${actions}
+      </span>`;
+    }).join("");
+    return `<header class="room-bar-c" aria-label="Host room controls">
+      <div class="bar-brand-c"><span class="live-led"></span><strong>ROOM</strong><span class="bar-count">${state.active.length} connected</span></div>
+      <div class="bar-people-c">${people}</div>
+      <div class="bar-windows-c">${windows}</div>
+    </header>`;
+  }
+
+  function launcherSheetC() {
+    return `<div class="launcher-sheet-c" role="dialog" aria-label="Launch an app">
+      <div class="sheet-c">
+        <div class="sheet-head-c"><div><strong>Launch an app</strong><span>Opens privately in your seat</span></div><button type="button" data-action="toggle-launcher" aria-label="Close app launcher">×</button></div>
+        <div class="sheet-grid-c">${appGrid("C")}</div>
+        <div class="sheet-foot-c">Allowlist curated by Maya · apps run on the host</div>
+      </div>
+    </div>`;
+  }
+
+  function variantC() {
+    return `<section class="vC">
+      ${roomBarC()}
+      <div class="vC-main">
+        <div class="host-pane paneC">
+          <div class="surfaceC">
+            <div class="watermarkC">HOST · MAYA</div>
+            ${windowsMarkup("maya", "C")}
+            ${cursorMarkup("maya", "C")}
+            ${noticeMarkup("host", "C")}
+          </div>
+        </div>
+        <div class="browser browserC">
+          ${browserChrome("C")}
+          <div class="guest-page-c">
+            <div class="stage stageC">
+              ${windowsMarkup("alex", "C")}
+              ${cursorMarkup("alex", "C")}
+              <div class="legend-c">${state.active.map(pid => participantChip(pid, "alex", "C")).join("")}</div>
+              ${emptyGuest("C")}
+              ${noticeMarkup("guest", "C")}
+              ${state.launcherOpen ? launcherSheetC() : ""}
+            </div>
+            <div class="tray-c">
+              <div class="tray-mode-c">${modeToggle("C")}<span class="tray-hint-c">${modeHint()}</span></div>
+              <div class="tray-own-c"><span class="eyebrow">Your windows</span><div class="tray-own-list">${ownChipsC()}</div></div>
+              <button type="button" class="tray-apps-c" data-action="toggle-launcher" aria-expanded="${state.launcherOpen}">Apps <span>6</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  function syncBar() {
+    variantLabelEl.textContent = VARIANTS[state.variant].label;
+    selectEl.value = state.scenario;
+    try {
+      const p = new URLSearchParams(location.search);
+      p.set("variant", state.variant);
+      p.set("scenario", state.scenario);
+      history.replaceState(null, "", `${location.pathname}?${p.toString()}${location.hash || ""}`);
+    } catch (_) { /* file preview origins may refuse history updates */ }
+  }
+
+  function render() {
+    app.innerHTML = state.variant === "A" ? variantA() : state.variant === "B" ? variantB() : variantC();
+    syncBar();
+  }
+
+  function setVariant(next) {
+    state.variant = next;
+    if (!VARIANTS[state.variant]) state.variant = "A";
+    render();
+  }
+
+  function cycleVariant(dir) {
+    const i = ORDER.indexOf(state.variant);
+    setVariant(ORDER[(i + dir + ORDER.length) % ORDER.length]);
+  }
+
+  function setNotice(hostText, guestText) {
+    state.notice = (hostText || guestText) ? { host: hostText || null, guest: guestText || null } : null;
+  }
+
+  function launchApp(appId) {
+    const app = APPS[appId];
+    if (!app) return;
+    state.newCount += 1;
+    const id = `guestwin${state.newCount}`;
+    Object.values(state.windows).forEach(w => { w.focused = w.focused.filter(p => p !== "alex"); });
+    const offset = (state.newCount - 1) % 3;
+    state.windows[id] = {
+      id, owner: "alex", title: app.title, appId, shared: false,
+      rect: { x: 18 + offset * 6, y: 28 + offset * 5, w: 44, h: 47 },
+      z: 10 + state.newCount, focused: ["alex"],
+      content: appId === "editor" ? "note" : appId === "sheets" ? "chart" : "generic"
+    };
+    state.launcherOpen = false;
+    setNotice(null, `Opened ${app.name} privately — share it when you are ready.`);
+    render();
+  }
+
+  function toggleShare(windowId, actor) {
+    const w = state.windows[windowId];
+    if (!w) return;
+    const owner = PEOPLE[w.owner];
+    w.shared = !w.shared;
+    if (!w.shared) w.focused = w.focused.filter(pid => pid === w.owner);
+    if (actor === "host") {
+      if (w.shared) setNotice(`Sharing ${w.title} with the room.`, `Maya shared ${w.title} with you.`);
+      else setNotice(`${w.title} is now private.`, `Maya made ${w.title} private.`);
+    } else {
+      if (w.shared) setNotice(`Alex shared ${w.title} with the room.`, `${w.title} is visible to everyone in the room.`);
+      else setNotice(`Alex made ${w.title} private.`, `${w.title} is private to you.`);
+    }
+    render();
+  }
+
+  function stopApp(windowId) {
+    const w = state.windows[windowId];
+    if (!w) return;
+    const app = appMeta(w);
+    delete state.windows[windowId];
+    setNotice(`Stopped ${PEOPLE[w.owner].name}'s ${app.name} app.`, `Maya stopped your ${app.name} app.`);
+    render();
+  }
+
+  document.addEventListener("click", (event) => {
+    const el = event.target.closest("[data-action]");
+    if (!el) return;
+    const action = el.dataset.action;
+    if (action === "toggle-host-panel") {
+      state.hostPanelOpen = !state.hostPanelOpen;
+      render();
+    } else if (action === "mode") {
+      state.mode = el.dataset.mode === "navigate" ? "navigate" : "interact";
+      render();
+    } else if (action === "toggle-launcher") {
+      state.launcherOpen = !state.launcherOpen;
+      render();
+    } else if (action === "launch-app") {
+      launchApp(el.dataset.app);
+    } else if (action === "toggle-share") {
+      toggleShare(el.dataset.window, el.dataset.actor);
+    } else if (action === "stop-app") {
+      stopApp(el.dataset.window);
+    } else if (action === "dismiss-notice") {
+      state.notice = null;
+      render();
+    }
+  });
+
+  document.getElementById("prevVariant").addEventListener("click", () => cycleVariant(-1));
+  document.getElementById("nextVariant").addEventListener("click", () => cycleVariant(1));
+  selectEl.addEventListener("change", () => {
+    state = freshState(selectEl.value, state.variant);
+    render();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const t = event.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+    event.preventDefault();
+    cycleVariant(event.key === "ArrowRight" ? 1 : -1);
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
